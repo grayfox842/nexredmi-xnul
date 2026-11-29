@@ -1,0 +1,249 @@
+--- a/bsd/dev/angelica_msdc.c
++++ b/bsd/dev/angelica_msdc.c
+@@ -3,7 +3,8 @@
+  *
+  * MSDC0 (400 MHz source) in SDMMC mode, polled commands, DMA for block
+  * transfers (CMD17/CMD18) into a statically-allocated physically contiguous
+- * bounce buffer.  Read requests are retried up to MSDC_RETRY_COUNT times on
++ * bounce buffer. angelicamsdcpio=1 selects polled CMD17 FIFO reads without DMA.
++ * DMA reads are retried up to MSDC_RETRY_COUNT times on
+  * CRC/timeout errors; sampling-edge tuning via MSDC_IOCON is available from
+  * boot-args (angelicamscmd_edge/angelicamsdrdata_edge/angelicamdswdata_edge,
+  * 0 = rising, 1 = falling).  angelicamscdcddr=1 switches the card to 8-bit
+@@ -101,7 +102,6 @@
+ #define MSDC_DMA_SA_HIGH_MASK 0xfu
+ #define MSDC_BLOCK          512u                /* card block length */
+ #define MSDC_BOUNCE_SIZE    (64u << 10)         /* one CMD18 transfer */
+-#define MSDC_FIFO_WORDS     (MSDC_BLOCK / 4)
+ #define CMD_TIMEOUT_NS      (2ull * NSEC_PER_SEC)
+ #define MSDC_SWITCH_WRITE   3u
+ #define MSDC_CFG_MODE       (1u << 0)		/* SDMMC mode */
+@@ -167,6 +167,7 @@
+ 	dev_t bdev;
+ 	bool multi;
+ 	bool ready;
++	bool pio;
+ } sm;
+ 
+ static LCK_GRP_DECLARE(angelica_msdc_grp, "angelica_msdc");
+@@ -447,13 +448,21 @@
+ 	return EIO;
+ }
+ 
+-static void
++static int
+ msdc_dma_stop(void)
+ {
++	uint32_t cfg;
++
+ 	msdc_wr(MSDC_DMA_CTRL, MSDC_DMA_CTRL_STOP);
+-	for (uint32_t i = 0; (msdc_rd(MSDC_DMA_CFG) & MSDC_DMA_CFG_STS) && i < 1000; i++) {
++	for (uint32_t i = 0; (cfg = msdc_rd(MSDC_DMA_CFG)) & MSDC_DMA_CFG_STS; i++) {
++		if (i == 1000) {
++			sm.last_stage = "dma-stop-timeout";
++			kprintf("ANGELICA MSDC: DMA did not stop, cfg=0x%x\n", cfg);
++			return ETIMEDOUT;
++		}
+ 		delay(1);
+ 	}
++	return 0;
+ }
+ 
+ static int
+@@ -702,9 +711,54 @@
+ 	return 0;
+ }
+ 
++/* PIO CMD17 data phase. RXCNT is a byte count, not a word count. */
++static int
++msdc_pio_read(uint64_t lba, uint8_t *buf, uint32_t len)
++{
++	uint64_t deadline = msdc_deadline(CMD_TIMEOUT_NS);
++	uint32_t done = 0;
++	bool complete = false;
++
++	sm.last_stage = "data-pio";
++	for (;;) {
++		uint32_t ints = msdc_rd(MSDC_INT) & MSDC_INT_DATAMASK;
++		if (ints) {
++			msdc_wr(MSDC_INT, ints);
++		}
++		if (ints & (MSDC_INT_DATTMO | MSDC_INT_DATCRCERR)) {
++			sm.last_stage = "data-pio-error";
++			kprintf("ANGELICA MSDC: CMD17 %llu PIO error int=0x%x bytes=%u/%u\n",
++			    (unsigned long long)lba, ints, done, len);
++			return (ints & MSDC_INT_DATTMO) ? ETIMEDOUT : EIO;
++		}
++		complete |= (ints & MSDC_INT_XFER_COMPL) != 0;
++
++		uint32_t avail = msdc_rd(MSDC_FIFOCS) & MSDC_FIFOCS_RXCNT;
++		uint32_t words = MIN(avail, len - done) / sizeof(uint32_t);
++		for (uint32_t i = 0; i < words; i++) {
++			uint32_t word = msdc_rd(MSDC_RXDATA);
++			memcpy(buf + done, &word, sizeof(word));
++			done += sizeof(word);
++		}
++		if (complete && done == len) {
++			return 0;
++		}
++		if (mach_absolute_time() >= deadline) {
++			sm.last_stage = "data-pio-timeout";
++			kprintf("ANGELICA MSDC: CMD17 %llu PIO timeout bytes=%u/%u complete=%u fifo=0x%x\n",
++			    (unsigned long long)lba, done, len, (unsigned)complete,
++			    msdc_rd(MSDC_FIFOCS));
++			return ETIMEDOUT;
++		}
++		if (words == 0) {
++			delay(1);
++		}
++	}
++}
++
+ /*
+  * One CMD17/CMD18 transfer into buf (sm.sector or sm.bounce). The caller
+- * holds the lock. Multi-block reads are terminated with CMD12.
++ * holds the lock. Multi-block DMA reads are terminated with CMD12.
+  */
+ static int
+ msdc_xfer(uint64_t lba, uint32_t blocks, uint8_t *buf, addr64_t paddr)
+@@ -714,6 +768,9 @@
+ 	int error;
+ 	proc_t p = current_proc();
+ 
++	if (sm.pio && blocks != 1) {
++		return EINVAL;
++	}
+ 	msdc_io_tid = (int)thread_tid(current_thread());
+ 	msdc_io_pid = p != NULL ? proc_pid(p) : 0;
+ 	msdc_io_lba = lba;
+@@ -727,18 +784,27 @@
+ 		bool cmd_ok = false;
+ 
+ 		sm.last_stage = "xfer-start";
+-		msdc_dma_stop();
+-		sm.last_stage = "dma-stop";
+-		msdc_wr(MSDC_DMA_CFG, 0);
++		if (!sm.pio) {
++			sm.last_stage = "dma-stop";
++			error = msdc_dma_stop();
++			if (error) {
++				break;
++			}
++			msdc_wr(MSDC_DMA_CFG, 0);
++		}
+ 		msdc_wr(MSDC_FIFOCS, MSDC_FIFOCS_CLR);
+ 		for (uint32_t i = 0;
+ 		    (msdc_rd(MSDC_FIFOCS) & MSDC_FIFOCS_CLR) && i < 100; i++) {
+ 			delay(1);
+ 		}
++		if (msdc_rd(MSDC_FIFOCS) & MSDC_FIFOCS_CLR) {
++			sm.last_stage = "fifo-clear-timeout";
++			error = ETIMEDOUT;
++			break;
++		}
+ 
+-		/* PIO is documented as SDIO-only; card block transfers must use DMA. */
+ 		cfg = msdc_rd(MSDC_CFG);
+-		msdc_wr(MSDC_CFG, cfg & ~MSDC_CFG_PIO);
++		msdc_wr(MSDC_CFG, sm.pio ? cfg | MSDC_CFG_PIO : cfg & ~MSDC_CFG_PIO);
+ 		msdc_wr(SDC_BLK_NUM, blocks);
+ 
+ 		sm.last_stage = "cmd";
+@@ -753,6 +819,10 @@
+ 			error = EIO;
+ 			break;
+ 		}
++		if (sm.pio) {
++			error = msdc_pio_read(lba, buf, len);
++			break;
++		}
+ 		cmd_ok = true;
+ 
+ 		if (paddr == 0) {
+@@ -800,7 +870,12 @@
+ 		}
+ 
+ 		sm.last_stage = "dma-stop2";
+-		msdc_dma_stop();
++		int stop_error = msdc_dma_stop();
++		if (stop_error) {
++			/* Do not copy from or reuse a buffer the engine still owns. */
++			error = stop_error;
++			break;
++		}
+ 		msdc_wr(MSDC_INT, MSDC_INT_DATAMASK);
+ 		if (error == 0) {
+ 			flush_dcache((vm_offset_t)buf, len, FALSE);
+@@ -821,7 +896,9 @@
+ 	msdc_io_pid = 0;
+ 	msdc_io_blocks = 0;
+ 	msdc_io_start = 0;
+-	msdc_wr(MSDC_CFG, msdc_rd(MSDC_CFG) | MSDC_CFG_PIO);
++	if (!sm.pio && !(msdc_rd(MSDC_DMA_CFG) & MSDC_DMA_CFG_STS)) {
++		msdc_wr(MSDC_CFG, msdc_rd(MSDC_CFG) | MSDC_CFG_PIO);
++	}
+ 	return error;
+ }
+ 
+@@ -835,7 +912,7 @@
+ 	if (blocks == 0 || blocks > max_blocks) {
+ 		return EINVAL;
+ 	}
+-	sector_pa = kvtophys((vm_offset_t)sm.sector);
++	sector_pa = sm.pio ? 0 : kvtophys((vm_offset_t)sm.sector);
+ 
+ 	if (blocks == 1) {
+ 		error = msdc_xfer(lba, 1, sm.sector, sector_pa);
+@@ -876,7 +953,10 @@
+ 
+ 	kprintf("ANGELICA MSDC: prepare enter\n");
+ 	/* Stop anything the bootloader may have left running. */
+-	msdc_wr(MSDC_DMA_CTRL, MSDC_DMA_CTRL_STOP);
++	int error = msdc_dma_stop();
++	if (error) {
++		return error;
++	}
+ 	msdc_wr(MSDC_DMA_CFG, 0);
+ 	msdc_wr(MSDC_INTEN, 0);
+ 	kprintf("ANGELICA MSDC: dma stopped\n");
+@@ -1260,7 +1340,7 @@
+ 	uintptr_t const *reg = NULL;
+ 	unsigned int size = 0;
+ 	char want[64] = "userdata";
+-	uint32_t fast = 1, multi = 1, width = 1, div = 0;
++	uint32_t fast = 1, multi = 1, width = 1, div = 0, pio = 0;
+ 	uint64_t clk = MSDC_DEFAULT_HZ;
+ 	uint32_t cmd_edge = 0, rdata_edge = 0, wdata_edge = 0;
+ 	uint32_t ddr = 0;
+@@ -1278,6 +1358,7 @@
+ 	PE_parse_boot_argn("msdcroot", want, sizeof(want));
+ 	PE_parse_boot_argn("angelicamsdcfast", &fast, sizeof(fast));
+ 	PE_parse_boot_argn("angelicamsdcmulti", &multi, sizeof(multi));
++	PE_parse_boot_argn("angelicamsdcpio", &pio, sizeof(pio));
+ 	PE_parse_boot_argn("angelicamsdcwidth", &width, sizeof(width));
+ 	PE_parse_boot_argn("angelicamsdcclk", &clk, sizeof(clk));
+ 	PE_parse_boot_argn("angelicamsdcdiv", &div, sizeof(div));
+@@ -1299,18 +1380,19 @@
+ 	kprintf("ANGELICA MSDC: mapped regs %p\n", (void *)sm.regs);
+ 	sm.secsize = DEV_BSIZE;
+ 
++	sm.pio = pio != 0;
+ 	sm.dma = (vm_offset_t)msdc_bounce_static;
+-	sm.dma_pa = kvtophys((vm_offset_t)msdc_bounce_static);
++	sm.dma_pa = sm.pio ? 0 : kvtophys((vm_offset_t)msdc_bounce_static);
+ 	sm.bounce = msdc_bounce_static;
+ 	sm.bounce_size = sm.bounce != NULL ? MSDC_BOUNCE_SIZE : MSDC_BLOCK;
+-	sm.multi = multi != 0 && sm.bounce != NULL;
++	sm.multi = !sm.pio && multi != 0 && sm.bounce != NULL;
+ 	sm.cmd_edge = cmd_edge;
+ 	sm.rdata_edge = rdata_edge;
+ 	sm.wdata_edge = wdata_edge;
+-	kprintf("ANGELICA MSDC: bounce %p pa 0x%llx size 0x%x multi %d fast %u width %u clk %llu div 0x%x edges %u/%u/%u ddr %u\n",
++	kprintf("ANGELICA MSDC: bounce %p pa 0x%llx size 0x%x multi %d fast %u width %u clk %llu div 0x%x edges %u/%u/%u ddr %u transport=%s\n",
+ 	    sm.bounce, (unsigned long long)sm.dma_pa, sm.bounce_size,
+ 	    sm.multi ? 1 : 0, fast, width, (unsigned long long)clk, div,
+-	    cmd_edge, rdata_edge, wdata_edge, ddr);
++	    cmd_edge, rdata_edge, wdata_edge, ddr, sm.pio ? "pio" : "dma");
+ 
+ 	kprintf("ANGELICA MSDC: locking\n");
+ 	msdc_lock_acquire();
