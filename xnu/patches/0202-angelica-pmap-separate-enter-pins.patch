@@ -1,0 +1,275 @@
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -536,6 +536,26 @@
+ 
+ static void write_pte_fast(pt_entry_t *ptep, pt_entry_t pte);
+ 
++/* Do not let a missed wire increment eat a temporary pmap_enter hold. */
++static inline void
++pmap_ptd_release_count(pmap_t pmap, pt_entry_t *ptep, ptd_info_t *info,
++    bool enter_pin, const char *where)
++{
++	unsigned short *count = enter_pin ? &info->enter_pins : &info->wiredcnt;
++	const unsigned max = enter_pin ? UINT16_MAX :
++	    (unsigned)(pt_attr_page_size(pmap_get_pt_attr(pmap)) / sizeof(*ptep));
++	unsigned short prev = os_atomic_load(count, relaxed);
++	do {
++		if (__improbable(prev == 0 || prev > max)) {
++			panic("pmap_ptd: invalid %s release in %s old=%u pmap=%p pte=%p info=%p ref=%u wires=%u pins=%u",
++			    enter_pin ? "enter pin" : "wire", where, prev, pmap, ptep, info,
++			    os_atomic_load(&info->refcnt, relaxed),
++			    os_atomic_load(&info->wiredcnt, relaxed),
++			    os_atomic_load(&info->enter_pins, relaxed));
++		}
++	} while (!os_atomic_cmpxchgv(count, prev, (unsigned short)(prev - 1), &prev, relaxed));
++}
++
+ static inline void
+ pte_set_wired(pmap_t pmap, pt_entry_t *ptep, boolean_t wired)
+ {
+@@ -555,15 +575,11 @@
+ 	if (pmap == kernel_pmap) {
+ 		return;
+ 	}
+-	unsigned short *ptd_wiredcnt_ptr;
+-	ptd_wiredcnt_ptr = &(ptep_get_info(ptep)->wiredcnt);
++	ptd_info_t *info = ptep_get_info(ptep);
+ 	if (wired) {
+-		os_atomic_add(ptd_wiredcnt_ptr, (unsigned short)1, relaxed);
++		os_atomic_add(&info->wiredcnt, (unsigned short)1, relaxed);
+ 	} else {
+-		unsigned short prev_wired = os_atomic_sub_orig(ptd_wiredcnt_ptr, (unsigned short)1, relaxed);
+-		if (__improbable(prev_wired == 0)) {
+-			panic("pmap %p (pte %p): wired count underflow", pmap, ptep);
+-		}
++		pmap_ptd_release_count(pmap, ptep, info, false, __func__);
+ 	}
+ }
+ 
+@@ -3539,10 +3555,14 @@
+ 			}
+ 			tt_entry_t *ptep = (tt_entry_t *)tt_free_cur;
+ 			pt_desc_t *ptdp = pvh_ptd(pvh);
++			if (__improbable(ptdp->pmap != pmap)) {
++				panic("%s: free table %p owned by %p, not %p", __func__, ptep, ptdp->pmap, pmap);
++			}
+ 			const unsigned int pt_index = ptd_get_index(ptdp, ptep);
+-			if (__improbable(ptdp->ptd_info[pt_index].refcnt != 0)) {
+-				panic("%s: tt_entry_free=%p refcnt=%u pmap=%p ptdp=%p index=%u",
+-				    __func__, tt_free_cur, ptdp->ptd_info[pt_index].refcnt, pmap, ptdp, pt_index);
++			const ptd_info_t *info = &ptdp->ptd_info[pt_index];
++			if (__improbable(info->refcnt || info->wiredcnt || info->enter_pins)) {
++				panic("%s: live free table %p ref=%u wires=%u pins=%u pmap=%p ptdp=%p index=%u",
++				    __func__, ptep, info->refcnt, info->wiredcnt, info->enter_pins, pmap, ptdp, pt_index);
+ 			}
+ 			if (__improbable(ptdp->va[pt_index] != (vm_offset_t)-1)) {
+ 				panic("%s: tt_entry_free=%p va=0x%llx index=%u pmap=%p ptdp=%p",
+@@ -3655,7 +3675,14 @@
+ 	pmap_lock(pmap, PMAP_LOCK_EXCLUSIVE);
+ 
+ 	ptdp = ptep_get_ptd(ttp);
++	if (__improbable(ptdp->pmap != pmap)) {
++		panic("%s: table %p owned by %p, not %p", __func__, ttp, ptdp->pmap, pmap);
++	}
+ 	ptd_info = ptd_get_info(ptdp, ttp);
++	if (__improbable(ptd_info->wiredcnt || ptd_info->enter_pins)) {
++		panic("%s: held table %p ref=%u wires=%u pins=%u pmap=%p ptdp=%p",
++		    __func__, ttp, ptd_info->refcnt, ptd_info->wiredcnt, ptd_info->enter_pins, pmap, ptdp);
++	}
+ 
+ 	ptdp->va[ptd_get_index(ptdp, ttp)] = (vm_offset_t)-1;
+ 
+@@ -3668,7 +3695,8 @@
+ 	}
+ 
+ 	for (i = 0, pt_acc_cnt = 0; i < max_pt_index; i++) {
+-		pt_acc_cnt += ptdp->ptd_info[i].refcnt;
++		const ptd_info_t *info = &ptdp->ptd_info[i];
++		pt_acc_cnt += info->refcnt + info->wiredcnt + info->enter_pins;
+ 	}
+ 
+ 	if (pt_acc_cnt == 0) {
+@@ -5716,12 +5744,12 @@
+ 		    (new_pte & ARM_PTE_WIRED) != (*old_pte & ARM_PTE_WIRED);
+ 
+ 		if (pmap != kernel_pmap && changed_wiring) {
+-			SInt16  *ptd_wiredcnt_ptr = (SInt16 *)&(ptep_get_info(pte_p)->wiredcnt);
++			ptd_info_t *info = ptep_get_info(pte_p);
+ 			if (new_pte & ARM_PTE_WIRED) {
+-				OSAddAtomic16(1, ptd_wiredcnt_ptr);
++				os_atomic_add(&info->wiredcnt, (unsigned short)1, relaxed);
+ 				pmap_ledger_credit(pmap, task_ledgers.wired_mem, pt_attr_page_size(pt_attr) * PAGE_RATIO);
+ 			} else {
+-				OSAddAtomic16(-1, ptd_wiredcnt_ptr);
++				pmap_ptd_release_count(pmap, pte_p, info, false, __func__);
+ 				pmap_ledger_debit(pmap, task_ledgers.wired_mem, pt_attr_page_size(pt_attr) * PAGE_RATIO);
+ 			}
+ 		}
+@@ -5925,7 +5953,7 @@
+ 	pt_entry_t      spte;
+ 	pt_entry_t      *pte_p;
+ 	bool            refcnt_updated;
+-	bool            wiredcnt_updated;
++	ptd_info_t      *enter_info = NULL;
+ 	bool            ro_va = false;
+ 	unsigned int    wimg_bits;
+ 	bool            committed = false, drop_refcnt = false, had_valid_mapping = false, skip_footprint_debit = false;
+@@ -5933,7 +5961,6 @@
+ 	kern_return_t   kr = KERN_SUCCESS;
+ 	uint16_t pp_attr_bits;
+ 	volatile uint16_t *refcnt;
+-	volatile uint16_t *wiredcnt;
+ 	pv_free_list_t *local_pv_free;
+ 
+ 	validate_pmap_mutable(pmap);
+@@ -5985,7 +6012,6 @@
+ 	assert(pn != vm_page_fictitious_addr);
+ 
+ 	refcnt_updated = false;
+-	wiredcnt_updated = false;
+ 
+ 	if ((prot & VM_PROT_EXECUTE) || TEST_PAGE_RATIO_4) {
+ 		/*
+@@ -6034,14 +6060,12 @@
+ 	spte = os_atomic_load(pte_p, relaxed);
+ 	while (!committed) {
+ 		refcnt = NULL;
+-		wiredcnt = NULL;
+ 		pv_alloc_return_t pv_status = PV_ALLOC_SUCCESS;
+ 		had_valid_mapping = (spte & ARM_PTE_TYPE_VALID) == ARM_PTE_TYPE;
+ 
+ 		if (pmap != kernel_pmap) {
+ 			ptd_info_t *ptd_info = ptep_get_info(pte_p);
+ 			refcnt = &ptd_info->refcnt;
+-			wiredcnt = &ptd_info->wiredcnt;
+ 			/*
+ 			 * This check is really intended to ensure that mappings in a nested pmap can't be inserted
+ 			 * through a top-level user pmap, which would allow a non-global mapping to be inserted into a shared
+@@ -6053,14 +6077,18 @@
+ 				panic("%s: attempt to enter mapping at pte %p owned by pmap %p through pmap %p",
+ 				    __func__, pte_p, ptep_get_pmap(pte_p), pmap);
+ 			}
+-			/*
+-			 * Bump the wired count to keep the PTE page from being reclaimed.  We need this because
+-			 * we may drop the PVH and pmap locks later in pmap_enter() if we need to allocate
+-			 * or acquire the pmap lock exclusive.
+-			 */
+-			if (!wiredcnt_updated) {
+-				OSAddAtomic16(1, (volatile int16_t*)wiredcnt);
+-				wiredcnt_updated = true;
++			/* Hold this exact table while allocation or a lock upgrade drops the pmap lock. */
++			if (enter_info == NULL) {
++				unsigned short prev = os_atomic_load(&ptd_info->enter_pins, relaxed);
++				do {
++					if (__improbable(prev == UINT16_MAX)) {
++						panic("pmap_enter(): too many enter pins pmap=%p pte=%p info=%p", pmap, pte_p, ptd_info);
++					}
++				} while (!os_atomic_cmpxchgv(&ptd_info->enter_pins, prev, (unsigned short)(prev + 1), &prev, relaxed));
++				enter_info = ptd_info;
++			} else if (__improbable(enter_info != ptd_info || pmap_pte(pmap, v) != pte_p)) {
++				panic("pmap_enter(): pinned table changed pmap=%p va=0x%llx pte=%p held=%p now=%p",
++				    pmap, (uint64_t)v, pte_p, enter_info, ptd_info);
+ 			}
+ 			if (!refcnt_updated) {
+ 				OSAddAtomic16(1, (volatile int16_t*)refcnt);
+@@ -6401,8 +6429,8 @@
+ 		}
+ 	}
+ 
+-	if (wiredcnt_updated && (OSAddAtomic16(-1, (volatile int16_t*)wiredcnt) <= 0)) {
+-		panic("pmap_enter(): over-unwire of ptdp %p for pte %p", ptep_get_ptd(pte_p), pte_p);
++	if (enter_info != NULL) {
++		pmap_ptd_release_count(pmap, pte_p, enter_info, true, __func__);
+ 	}
+ 
+ 	pmap_unlock(pmap, lock_mode);
+@@ -6786,9 +6814,6 @@
+ {
+ 	const pt_attr_t * const pt_attr = pmap_get_pt_attr(pmap);
+ 	unsigned int ptes = pt_attr_page_size(pt_attr) / sizeof(pt_entry_t);
+-	for (unsigned int i = 0; i < ptes; i++) {
+-		pte_p[i] = ARM_PTE_TYPE_FAULT;
+-	}
+ 
+ 	pt_desc_t   *ptdp = NULL;
+ 	pv_entry_t **pvh = pai_to_pvh(pa_index(ml_static_vtop((vm_offset_t)pte_p)));
+@@ -6812,18 +6837,22 @@
+ 		}
+ 	} else if (pvh_test_type(pvh, PVH_TYPE_PTDP)) {
+ 		ptdp = pvh_ptd(pvh);
+-		const unsigned int pt_index = ptd_get_index(ptdp, pte_p);
+-		if (__improbable(ptdp->ptd_info[pt_index].refcnt != 0)) {
+-			panic("%s: recycled page table has refcnt=%u pmap=%p ptdp=%p ptep=%p",
+-			    __func__, ptdp->ptd_info[pt_index].refcnt, pmap, ptdp, pte_p);
+-		}
+-		ptdp->va[pt_index] = (vm_offset_t)-1;
+-		ptdp->ptd_info[pt_index].refcnt = 0;
+-		ptdp->ptd_info[pt_index].wiredcnt = 0;
++		if (__improbable(ptdp->pmap != pmap)) {
++			panic("%s: table %p owned by %p, not %p", __func__, pte_p, ptdp->pmap, pmap);
++		}
++		const ptd_info_t *info = ptd_get_info(ptdp, pte_p);
++		if (__improbable(info->refcnt || info->wiredcnt || info->enter_pins)) {
++			panic("%s: live table %p ref=%u wires=%u pins=%u pmap=%p ptdp=%p",
++			    __func__, pte_p, info->refcnt, info->wiredcnt, info->enter_pins, pmap, ptdp);
++		}
+ 	} else {
+ 		panic("pmap_init_pte_page(): invalid PVH type for pte_p %p", pte_p);
+ 	}
+ 
++	for (unsigned int i = 0; i < ptes; i++) {
++		pte_p[i] = ARM_PTE_TYPE_FAULT;
++	}
++
+ 	// below barrier ensures previous updates to the page are visible to PTW before
+ 	// it is linked to the PTE of previous level
+ 	__builtin_arm_dmb(DMB_ISHST);
+--- a/osfmk/arm/pmap/pmap_data.c
++++ b/osfmk/arm/pmap/pmap_data.c
+@@ -784,7 +784,7 @@
+ 		assert(ptdp->pmap != kernel_pmap);
+ 
+ 		unsigned refcnt_acc = 0;
+-		unsigned wiredcnt_acc = 0;
++		unsigned holdcnt_acc = 0;
+ 		const pt_attr_t * const pt_attr = pmap_get_pt_attr(ptdp->pmap);
+ 
+ 		/**
+@@ -799,14 +799,11 @@
+ 			}
+ 
+ 			refcnt_acc += ptdp->ptd_info[i].refcnt;
+-			wiredcnt_acc += ptdp->ptd_info[i].wiredcnt;
++			holdcnt_acc += ptdp->ptd_info[i].wiredcnt + ptdp->ptd_info[i].enter_pins;
+ 		}
+ 
+-		/**
+-		 * If we've found a page with no wired entries, but valid PTEs then
+-		 * choose it for reclamation.
+-		 */
+-		if ((wiredcnt_acc == 0) && (refcnt_acc != 0)) {
++		/* Reclaim only a populated table with no wired mappings or enter pins. */
++		if ((holdcnt_acc == 0) && (refcnt_acc != 0)) {
+ 			*ptdpp = ptdp;
+ 			pmap_simple_unlock(&pt_pages_lock);
+ 
+@@ -2802,6 +2799,7 @@
+ 		ptdp->va[i] = (vm_offset_t)-1;
+ 		ptdp->ptd_info[i].refcnt = 0;
+ 		ptdp->ptd_info[i].wiredcnt = 0;
++		ptdp->ptd_info[i].enter_pins = 0;
+ 	}
+ 
+ 	return ptdp;
+--- a/osfmk/arm/pmap/pmap_data.h
++++ b/osfmk/arm/pmap/pmap_data.h
+@@ -840,6 +840,9 @@
+ 	 * operations are implicitly wired).
+ 	 */
+ 	unsigned short wiredcnt;
++
++	/* Temporary holds across lock drops in pmap_enter, not PTE wiring. */
++	unsigned short enter_pins;
+ } ptd_info_t;
+ 
+ /**
