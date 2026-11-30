@@ -106,8 +106,11 @@
 
 - The original `0202` (`ce216b2`) separates temporary `pmap_enter` holds from
   real wired mappings, adds checked releases, and makes table reclaim respect
-  both counts. That remains a valid defensive change, but it was not enough to
-  identify the first corrupting operation.
+  both counts. Full macOS-15 CI run `46287076223` succeeded for source HEAD
+  `ce216b227ac86d82b6868346f558bb52a7b237a8`; embedded kernel SHA-256
+  `da064502d541fb15f9fa7a104621dd6be092948b1401b8eb8f582e970dcd330e` matches
+  `artifacts/2026-11-29/ce216b2/kernel/SHA256SUMS`. This defensive change still
+  does not identify the first corrupting operation.
 - I tested the proposed PTD-metadata explanation against the actual ANGELICA
   configuration instead of assuming `__ARM_MIXED_PAGE_SIZE__` was enabled.
   `ANGELICA.h` selects 4-KB hardware tables; `arm_init.c` selects 16-KB VM
@@ -116,26 +119,39 @@
   `PT_INDEX_MAX` to **4**. `ptd_get_index()` consequently has slots 0–3,
   matching the existing `ptd_info` and `va` allocations. The proposed
   `PT_INDEX_MAX` change would not affect this kernel and is not the root cause.
-- The existing 0202 build is ready for the decisive same-settings PIO A/B test:
-  full macOS-15 CI run `46287076223` succeeded for exact source HEAD
-  `ce216b227ac86d82b6868346f558bb52a7b237a8`; embedded kernel SHA-256
-  `da064502d541fb15f9fa7a104621dd6be092948b1401b8eb8f582e970dcd330e` matches
-  `artifacts/2026-11-29/ce216b2/kernel/SHA256SUMS`. Kernel strings confirm both
-  the checked release diagnostic and pinned-table identity check are present.
-  The boot image
-  `xnul/out/xnul-boot-0202-ce216b2-pio-8cpu-a53-rw.img` SHA-256 is
-  `7fbb74bedb7c39ef23903ab04934f7de181348a524d0887d26556d726cda58b8`; it
-  round-trips and has the same PIO boot args, ADT and DTB as the 0201 PIO
-  baseline. This remains a candidate test, not a proven fix. No image was
-  flashed in this session; `fastboot devices` currently reports no phone. The
-  next hardware step requires the phone in verified `angelica` fastboot and
-  fresh confirmation to flash `boot` only.
+- The verified `0202` DMA image was flashed to `boot` only and rebooted after
+  explicit user approval. Image SHA-256:
+  `e7b78276a1525e86dd906954e282a089b9c21bf0f1575da9f4448b375a2479ee`.
+  `logs/udplog-0202-dma.out` confirms `angelicamsdcpio=0`, `multi=0`, DMA
+  transport, HFS mount, launchd, and `backboardd` exec. There is no
+  `pmap_enter(): over-unwire`, `pmap_ptd: invalid release`, or pinned-table
+  check failure before the first panic. At guest time `00:04:20.200`, PID 85
+  (`bluetoothd`) hits a kernel data abort at `0xfffffff0079359bc`, symbolized
+  as `_devsw_lock+0xbc`. Disassembly places the fault at `ldr w8, [x23,#0x18]`
+  while traversing the BSD device-switch lock list. Immediately adjacent log
+  output reports `vm_shared_region_slide_page()` chain offset overflow at
+  page 3060. These indicate corrupted kernel/cache state; neither log proves
+  the first writer. A 7z HFS listing reported zero size for an ordinary cache
+  file and is discarded; no extraction or content comparison is based on it.
+  The MSDC status reports the active DMA path but there is no DMA timeout or
+  stop failure. No GUI was reached. Full capture SHA-256:
+  `b38e185a880b963575d640d867c9c4cec0f01daa3aadf9545a5d9ce0fdf0059e`.
+- Result: 0202 is no longer merely pending, and it did **not** solve the boot
+  failure. The specific `over-unwire` signature is absent before this DMA panic,
+  but the 0201 DMA control had an unclassified empty panic, so this does not
+  establish that 0202 fixed the PIO-side accounting failure. The replacement
+  failure is consistent with broader memory corruption. Best current hypothesis
+  is a remaining mixed-page (`PAGE_RATIO_4`) VM/pmap lifetime or mapping bug;
+  DMA-originated corruption remains possible because this was a DMA boot. No
+  source change is yet justified by the first-panic evidence alone. The PTD-size
+  hypothesis remains rejected.
 
 [logs/review-15-summary-0202.md](../../logs/review-15-summary-0202.md).
-The matched 0201 DMA/PIO boots both mounted HFS and reached `backboardd`; PIO
-then faulted at `pmap_enter(): over-unwire` with DMA idle. That establishes a
-pmap failure independent of DMA, but it does not classify the separate empty
-DMA panic.
+The 0201 PIO boot panicked at `pmap_enter(): over-unwire` with DMA idle;
+the 0202 DMA run instead reached `backboardd` and faulted in `_devsw_lock`
+with a shared-region slide-chain overflow in the same panic capture. These
+runs have different transport modes and do not establish whether 0202 fixed
+the pmap accounting failure or whether DMA contributes to the corruption.
 
 ## 2026-11-15 — bare-metal MMU probe: 4K and 64K work, 16K does not (CONFIRMED)
 
