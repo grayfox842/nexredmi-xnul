@@ -1,5 +1,36 @@
 # xnuL — working notes (angelica)
 
+## Active handoff — 2026-11-30: 0203 pmap reclaim lifetime fix
+
+- Полный аудит `pmap_page_reclaim()` выявил конкретный use-after-free в mixed-page geometry.
+  На ANGELICA один `pt_desc_t` описывает четыре аппаратные 4-КБ таблицы внутри одной
+  16-КБ VM-страницы. `ppr_remove_pt_page()` проходил все четыре слота после
+  `pmap_tte_deallocate()`, хотя `pmap_tte_deallocate()` через `pmap_tt_deallocate()`
+  может при освобождении последней занятой таблицы освободить сам 16-КБ page, PTD и
+  удалить PTD из `pt_page_list`. Следующая итерация цикла читала `ptdp->va[i]` уже
+  через освобождённый PTD. Это объясняет правдоподобный путь к повреждению free-list,
+  `tt_entry_free` и поздним падениям в shared-cache/devsw, хотя первый аппаратный
+  write по логам напрямую не наблюдался.
+- Подготовлен `xnu/patches/0203-angelica-pmap-reclaim-ptd-lifetime.patch`. Фикс
+  минимален: после `pmap_tte_deallocate()` немедленно возвращает `KERN_SUCCESS`,
+  не повторно захватывает и не использует потенциально освобождённый `ptdp`.
+  Условия выбора кандидата и счётчики `0202` не изменены.
+- Проверено фактическое применение 0203 поверх дерева с применённым 0202:
+  `git apply --check` и `git apply` прошли; результат содержит только ранний
+  `return` в `ppr_remove_pt_page()`.
+- Локальная компиляция изменённого `pmap_data.c` с подготовленным CI command line
+  прошла. Получен arm64 Mach-O object `/tmp/pmap_data-0203.o`, SHA-256
+  `8e8981e6e01bcc4b829b5dd067ab7f90049d4cf8740d59380c3c34c262d2cd87`.
+  Предупреждения совпадают с обычными предупреждениями XNU; новых ошибок нет.
+- DMA-изменение в 0203 не добавлялось: полный просмотр MediaTek reference driver
+  показывает, что его polled DMA path также завершает transfer по `XFER_COMPL`, а
+  `DXFER_DONE` не входит в рабочую маску. Поэтому прежняя гипотеза «обязательно
+  ждать DXFER_DONE» недостаточно обоснована и не должна смешиваться с этим
+  подтверждённым pmap lifetime fix.
+- CI и аппаратный прогон 0203 ещё не выполнялись. Следующий аппаратный workload —
+  только DMA, после отдельного подтверждения прошивки нового образа только в
+  `boot`.
+
 ## Active handoff — 2026-11-29 (Pi)
 
 - Branch `angelica`, kernel commit `4881974` (patch 0200), GitHub Actions run
