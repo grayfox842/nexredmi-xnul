@@ -1,5 +1,142 @@
 # xnuL — working notes (angelica)
 
+## Active handoff — 2026-11-29 (Pi)
+
+- Branch `angelica`, kernel commit `4881974` (patch 0200), GitHub Actions run
+  `43728836344`, artifact `14167866865`. The incomplete original ZIP was
+  preserved; the full `artifacts/2026-11-15/4881974/xnu-kernel-verified.zip`
+  was recovered and checked against the GitHub artifact SHA-256. The kernel
+  also passes its embedded `SHA256SUMS` in `artifacts/2026-11-15/4881974/kernel/`.
+- Built `xnul/out/xnul-boot-0200-4881974-8cpu-a53-rw.img` locally (relative to
+  `nexredmi-xnul/`), SHA-256
+  `332d556d1caf0d14f04c26da99ec6befc05b635f43dcc094c957b5c3418f2615`.
+  The image round-trips through the boot unpacker; its payload ADT and boot
+  args match 0199 byte-for-byte (8 CPUs, `angelicamsdcmulti=0`). No phone was
+  visible over fastboot/ADB during this session; 0200 has **not** booted on hardware.
+- Current target is **iOS 16.7.16 (20H392)**, HFS+ root on eMMC `userdata`,
+  XNU 8796.141.3, 4K hardware tables with 16K VM pages. Launchd starts and
+  spawns system processes, including SpringBoard in earlier runs, but the
+  current port has **not reached a GUI**. The 64K result below is a loader
+  probe, not an XNU configuration in the tested boot images.
+- Last tested image: `0199`/`7e460b8`, CI `43725759607`. At ~4 minutes,
+  `logs/udplog-0199.out:96871` shows `pmap_tt_allocate: tt_entry_free=0xc900c900c9005b is not hardware-page aligned`.
+  Older runs also show shared-cache slide overflow, text-page corruption and
+  kernel data aborts. These identify symptoms, not the first bad write. In
+  particular, the bad list head may have been copied from a corrupt `next`
+  inside the previous free PT slot. 0196 checks the current head, but not
+  `next` before publishing it. 0199's PTDP-on-allocation check did not fire.
+  OpenCode found zero exact matches for the little-endian qword in the host
+  v1 root image; this does not rule out eMMC I/O or an in-memory overwrite.
+  Disabling multiblock still uses CMD17 DMA.
+- `0200` is available as a baseline with UDP capture (port 5140, log to
+  `logs/udplog-0200.out`). It moves the pmap snapshot into the panic string;
+  it is diagnostic, not a fix. A future pmap audit could validate `next`
+  before replacing the head, but the next planned experiment isolates eMMC
+  transport instead of adding more pmap logging.
+
+### 0201 — isolate eMMC DMA from the corruption
+
+- User approved the push and full GitHub Actions build. Commit `7ef00e0`
+  is on `angelica`, [run `46278731928`](https://github.com/grayfox842/nexredmi-xnul/actions/runs/46278731928).
+  The old remote redirects to `grayfox842/nexredmi-xnul`.
+
+- `xnu/patches/0201-angelica-msdc-pio-read.patch` leaves pmap, framebuffer,
+  page geometry, and CPU count unchanged. `angelicamsdcpio=1` makes the
+  read-only root driver use CMD17 and drain the FIFO with the CPU, including
+  for GPT and HFS reads. It never starts an MSDC DMA transfer in this mode.
+  The MediaTek `ComboA/sd.c` reference supports PIO card reads and treats
+  RXCNT as **bytes**. Pre-0115 XNU treated it as words and could read past
+  the available data. 0201 bounds reads by both FIFO bytes and remaining
+  sector bytes, and requires the full sector and `XFER_COMPL` before success.
+- DMA remains the default. 0201 also returns `ETIMEDOUT` instead of
+  programming a new DMA transfer or using its buffer if STOP did not make
+  `DMA_CFG.STS` idle. This is a concrete error-path fix; it is **not** proof
+  that DMA caused the earlier panic.
+- The driver compiled locally to Mach-O arm64 with the `43713984462` XNU
+  compile flags and saved build tree. The host test with mocked registers
+  passed eight cases under ASan/UBSan (PIO completion before/after draining,
+  short read, missing completion, CRC, DMA normal/stuck before/stuck after).
+  Local `git apply` from pristine XNU applied 185/187 patches; only the known
+  0031/0041 HFS patches lack their target files in that tree. The resulting
+  MSDC source matches the compiled file.
+- Full `DEVELOPMENT/ANGELICA` build on macOS-15 completed successfully.
+  `artifacts/2026-11-29/7ef00e0/xnu-kernel.zip` (artifact `15317263272`)
+  matches the GitHub ZIP SHA-256 `36987e31b66076e45b3f825a44aab2f03812118fca78f5c1910d45757f90c250`.
+  The embedded `SHA256SUMS` validates the extracted arm64 Mach-O kernel
+  (`10b5a7d07e9a8181cbe9877249e52d60de0d3c4549aeeef6d688b2a18981587a`).
+  `logs/ci-46278731928-prefix.log` shows `Applying patch: ...0201-angelica-msdc-pio-read.patch`;
+  the `angelicamsdcpio` option and PIO timeout diagnostic are in the kernel.
+- Built and round-trip checked both local images from this exact kernel:
+  `xnul/out/xnul-boot-0201-7ef00e0-dma-8cpu-a53-rw.img` and
+  `xnul/out/xnul-boot-0201-7ef00e0-pio-8cpu-a53-rw.img` (inside `nexredmi-xnul/`).
+  Loader, kernel, ADT and DTB match byte-for-byte; the ramdisks differ only
+  in `angelicamsdcpio=0` versus `=1`. Checksums are in
+  `artifacts/2026-11-29/7ef00e0/AB-BOOT-SHA256SUMS`. Both use 8 CPUs and
+  `angelicamsdcmulti=0` like 0199.
+- **0201 DMA control tested 2026-11-29.** Verified fastboot product `angelica`,
+  flashed only `boot` (`logs/flash-0201-dma.log`, both writes and reboot OK),
+  and received UDP from the phone via the temporary NetworkManager USB profile.
+  `logs/udplog-0201-dma.out:241` confirms `transport=dma`, `:307` HFS root,
+  `:378` launchd, `:27367` backboardd. Last timed userland message is
+  `00:04:24.556379`; the panic packet at `:86538` contains only
+  `ANGELICA PANIC: early base=0 ptr=0 size=0 len=0`, an empty panic string and
+  no backtrace. No `DMA did not stop` report. This confirms the control
+  still fails, but not the exact panic type. No GUI was reached.
+- **0201 PIO tested 2026-11-29**, same `7ef00e0` kernel/ADT/8 CPUs/clock as
+  the DMA control; flashed only `boot` (`logs/flash-0201-pio.log`).
+  `logs/udplog-0201-pio.out:218` confirms `transport=pio` and no DMA bounce
+  PA; `:290` HFS mounted, `:366` launchd, `:24543` backboardd. No CMD17 PIO
+  error/timeout reported. Both tests reached comparable I/O load: final
+  sampled cumulative read histogram totals 6,771 requests in DMA versus
+  6,826 with PIO, not merely comparable wall time.
+- PIO last userland timestamp `00:04:09.304153`, then exact panic at
+  `logs/udplog-0201-pio.out:101446`: `pmap_enter(): over-unwire of ptdp
+  0xfffffff04abc5a80 for pte 0xfffffff04b65b240 @pmap.c:6405`. The preceding
+  controller snapshot has `dma=0x0`, `stage data-pio`. No GUI. This proves
+  eMMC DMA is **not required** for this wired-count failure. The empty DMA
+  panic cannot be identified as the same signature from the current logs.
+- On 0201, phone last booted into the PIO panic. Keep PIO and the same boot
+  args for the next test, and flash only `boot` after user confirmation.
+- The packaged and passed DRAM budget in 0199 and 0200 is actually
+  `[0x60000000, 0xc0000000)` (1.5 GiB), which differs from the older dynamic
+  4 GB test described below. The installed loader only cross-checks the live
+  FDT memory range; a live reservation dump is not in the current artifacts.
+
+### 0202 — counter separation remains a defensive fix; PTD-size hypothesis rejected
+
+- The original `0202` (`ce216b2`) separates temporary `pmap_enter` holds from
+  real wired mappings, adds checked releases, and makes table reclaim respect
+  both counts. That remains a valid defensive change, but it was not enough to
+  identify the first corrupting operation.
+- I tested the proposed PTD-metadata explanation against the actual ANGELICA
+  configuration instead of assuming `__ARM_MIXED_PAGE_SIZE__` was enabled.
+  `ANGELICA.h` selects 4-KB hardware tables; `arm_init.c` selects 16-KB VM
+  pages at runtime. However `__ARM_MIXED_PAGE_SIZE__` is not defined for this
+  build, so `pmap_data.h` takes `#elif (ARM_PGSHIFT == 12)` and already sets
+  `PT_INDEX_MAX` to **4**. `ptd_get_index()` consequently has slots 0–3,
+  matching the existing `ptd_info` and `va` allocations. The proposed
+  `PT_INDEX_MAX` change would not affect this kernel and is not the root cause.
+- The existing 0202 build is ready for the decisive same-settings PIO A/B test:
+  full macOS-15 CI run `46287076223` succeeded for exact source HEAD
+  `ce216b227ac86d82b6868346f558bb52a7b237a8`; embedded kernel SHA-256
+  `da064502d541fb15f9fa7a104621dd6be092948b1401b8eb8f582e970dcd330e` matches
+  `artifacts/2026-11-29/ce216b2/kernel/SHA256SUMS`. Kernel strings confirm both
+  the checked release diagnostic and pinned-table identity check are present.
+  The boot image
+  `xnul/out/xnul-boot-0202-ce216b2-pio-8cpu-a53-rw.img` SHA-256 is
+  `7fbb74bedb7c39ef23903ab04934f7de181348a524d0887d26556d726cda58b8`; it
+  round-trips and has the same PIO boot args, ADT and DTB as the 0201 PIO
+  baseline. This remains a candidate test, not a proven fix. No image was
+  flashed in this session; `fastboot devices` currently reports no phone. The
+  next hardware step requires the phone in verified `angelica` fastboot and
+  fresh confirmation to flash `boot` only.
+
+[logs/review-15-summary-0202.md](../../logs/review-15-summary-0202.md).
+The matched 0201 DMA/PIO boots both mounted HFS and reached `backboardd`; PIO
+then faulted at `pmap_enter(): over-unwire` with DMA idle. That establishes a
+pmap failure independent of DMA, but it does not classify the separate empty
+DMA panic.
+
 ## 2026-11-15 — bare-metal MMU probe: 4K and 64K work, 16K does not (CONFIRMED)
 
 Hardware evidence (xnuL-based minimal probe in xnul.c):
@@ -36,10 +173,8 @@ L2.** 4K granule works and is the Apple-supplied path for ARM64 TM machines, but
 per user preference 64K belongs in the next iOS image.
 
 
-Last updated **2026-11-14**. This file is the current handoff: status, active
-blocker, next actions, hardware facts and the commands that reproduce the last
-test. The long boot-by-boot bring-up log (2026-10-14 … 2026-11-01) is in git
-history.
+The sections below are historical. The long boot-by-boot bring-up log
+(2026-10-14 … 2026-11-01) is in git history.
 
 ## 2026-11-14 — rebrand broke CI's patch application (fixed)
 
