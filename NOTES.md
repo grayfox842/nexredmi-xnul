@@ -52,11 +52,25 @@
   **`-R grayfox842/nexredmi-xnul`** for this project's CI. The `kakaed` remote
   redirects there; origin is a different repo and `agent` is unavailable.
   Kernel patch set at 87a7328 is byte-identical to artifact commit 0bda34d.
-- Next: finish/commit 0205, build it in CI without 0204, then boot its normal
-  payload with eight CPUs and `angelicamsdcwrite=1` against snapshot eMMC.
-  Check whether system-container lookup and HFS node-1 errors change, then
-  diagnose the next actual failure. No claim yet that writable-root support
-  fixes the nil container path or reaches Hello.
+- 0205 and its tests committed as **13946b6** and pushed only to the isolated
+  CI branch **qemu-0205-rw-20261205** on grayfox842/nexredmi-xnul. The remote
+  angelica/default branches were not changed. Explicitly dispatched **xnu CI
+  47503064575**, DEVELOPMENT / ANGELICA / macOS source 13.5, keep_going=false.
+  Full kernel build is pending; 0204 is absent from that commit. Background
+  `gh run watch` reports completion; log `logs/ci-0205-47503064575-watch.log`.
+- **Active independent comparison**:
+  `logs/qemu-0203-native-8cpu-r5-exact-icount3/`, eight CPUs, native exact timer,
+  single-threaded TCG + icount=3, normal 0203 read-only kernel, GTK, 900 seconds,
+  10-second checkpoints and panic stop. Same boot args and snapshot backing as
+  r4; no guest code patches. It is the only visible QEMU window. Await its
+  completion notification; preserve/close it before any replacement window.
+- Next after CI: use gh to download run 47503064575's matching kernel and
+  buildtree artifacts into a new persistent 0205 directory. Build a genuine
+  payload with the existing ADT/loader and that kernel, then boot it with
+  eight CPUs and `angelicamsdcwrite=1` against snapshot eMMC. Check whether
+  system-container lookup and HFS node-1 errors change, then diagnose the
+  next actual failure. No claim yet that writable-root support fixes the nil
+  container path or reaches Hello. Do not flash this experimental image.
 
 ## Active handoff — 2026-12-05: exact native timer and r4 comparison
 
