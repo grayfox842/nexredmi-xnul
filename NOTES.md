@@ -1,5 +1,35 @@
 # xnuL — working notes (angelica)
 
+## Active handoff — 2026-12-05: physical Redmi 9C kprintf confirmed working
+
+- **User confirms on-screen kprintf spam appeared on the real Redmi 9C:**
+  **«спам появился!»**. This is actual physical-display confirmation for
+  flashed **0206 / CI 47516720080 / commit 9d55450**, not a QEMU inference.
+  The kernel fix is verified for visible text on this phone; the exact
+  contribution of mode selection versus alpha was not independently isolated.
+- Keep the working combination: original graphics loader **v_display=1**,
+  kernel **0206**, **angelicafb_text=1**, **angelicafb_noconsole=0**, and
+  **-enable_kprintf_spam**. Preserve the same eight CPUs, 4-KiB hardware /
+  16-KiB VM pages, timer settings, ADT, USB-log path and MSDC setting. Do not
+  return to the loader's FB_CONSOLE=1 override or remove patch 0184.
+- Working phone image remains
+  `artifacts/2026-12-05/9d55450/phone-0206-native-console/`
+  `xnul-boot-0206-9d55450-native-console.img`, SHA-256
+  **e0a7b507b1b480aa2b925aef2bf20f8d36fadedfe953b649c4e5a9cd02655a98**.
+  Package manifest now records `hardware_console_verified=true` and the
+  user's physical observation. No additional phone flash performed.
+- USB logging also continues: inspected **1,383,901 bytes / 18,739 lines**,
+  HFS mounted, launchd/process spawning and UMD_INIT activity observed, latest
+  intact guest timestamp **1969-12-31 16:03:53.648002**. No observed kernel
+  panic in that captured portion. Interleaved SMP output splits some lines.
+  Visible text does **not** establish panic-free long-term operation or Hello.
+- The exact early console-selection marker was not present in that inspected
+  USB log, despite the user's confirmed physical text. The existing marker
+  watcher may therefore time out; its hardcoded visibility=false field is
+  not evidence against the subsequent direct user observation recorded here.
+  UDP reader **32754 / sh_24619a87f001hher3t4oY3K3ME** remains the current
+  receiver until its configured 1200-second duration ends. No NM changes.
+
 ## Active handoff — 2026-12-05: 0206 flashed to the physical Redmi 9C
 
 - User explicitly authorized the new phone flash: **«шей шей»**. Reverified
