@@ -75,19 +75,46 @@
   `payload-manifest.json` records hashes, preserved ADT, segment layout and
   exact boot arguments: same r4/r5 QEMU overrides plus `angelicamsdcwrite=1`,
   544 bytes within the 607-byte usable field. No phone boot image created.
-- **Active independent comparison**:
-  `logs/qemu-0203-native-8cpu-r5-exact-icount3/`, eight CPUs, native exact timer,
-  single-threaded TCG + icount=3, normal 0203 read-only kernel, GTK, 900 seconds,
-  10-second checkpoints and panic stop. Same boot args and snapshot backing as
-  r4; no guest code patches. It is the only visible QEMU window. Await its
-  completion notification; preserve/close it before any replacement window.
-- Next after r5's completion notification: preserve its final results, then
-  boot the prepared 0205 payload with eight CPUs, multi TCG, native GTK,
-  exact timer and `angelicamsdcwrite=1` against snapshot eMMC, comparing r4.
-  Use a new log directory, 10-second captures and panic stop. Check whether
-  system-container lookup and HFS node-1 errors change, then diagnose the
-  next actual failure. No 0205 boot result yet; writable-root support is not
-  yet shown to fix the nil container path or reach Hello. Do not flash it.
+- **Completed r5 comparison**:
+  `logs/qemu-0203-native-8cpu-r5-exact-icount3/`, eight CPUs, single TCG +
+  icount=3, normal read-only 0203. Finished **900.455 host seconds**, 89
+  captures, **4,735,553 console bytes with zero loss**, no observed kernel
+  panic, no surface creation/swap. Guest launchd's last printed timestamp
+  was only **1970-01-01 00:02:02.342705**; early boot completed at
+  **00:01:13.757837**. Thus absence of r4's much later backboardd exception
+  does not establish a fix. Final evidence retained, QEMU closed normally;
+  `completion-analysis.json` records the comparison.
+- **Active real 0205 write integration**:
+  `logs/qemu-0205-native-8cpu-r1-msdcwrite/`, eight CPUs, native machine,
+  multi TCG, GTK, exact timer, 900-second limit, 10-second captures and panic
+  stop. Started after r5 exited, leaving one visible QEMU. Uses the genuine
+  downloaded CI kernel/payload, unchanged ADT and original eMMC backing with
+  `snapshot=on`; **no guest code patches**. All eight CPUs/SGI1, HFS, launchd
+  and SpringBoard exec observed; early boot completed at printed local guest
+  timestamp **1969-12-31 16:01:54.360864** after a timezone change. Match both
+  1969-12-31 and 1970-01-01 when extracting guest timestamps from this run.
+- **Actual writes confirmed from disk bytes**, not just `copy-write` logs:
+  paused briefly, flushed the block backend and saved its temporary qcow2
+  file in `overlay-checkpoint-early/emmc-overlay.qcow2`, then resumed. The
+  early copy has 851,968 bytes of allocated guest clusters, **145,740 differing
+  bytes in 382 sectors**; every allocated cluster lies inside the selected
+  root partition. HFS volume writeCount rose **2 -> 130**. Original empty
+  attributes B-tree is still empty in this early on-disk checkpoint; do not
+  claim its creation yet. Reports `write-verification.json` and
+  `hfs-attributes-analysis.json` in that checkpoint directory.
+- QEMU's native emmc backend bypasses ordinary block accounting: even reads
+  report zero in `info blockstats`/`query-blockstats`; zero counters do not
+  imply missing I/O. The anonymous snapshot qcow2 header also omits its
+  runtime backing-file name. Read the saved copy with the exact backing
+  graph from `overlay-checkpoint-early/write-verification.json`'s
+  `image_descriptor`, rather than treating its unallocated clusters as zero.
+- User explicitly requires continuing the work after downloads and switching
+  straight from r5 to 0205. Continue analysing this live boot and its saved
+  screens/console; compare the system-container failure and HFS node-1 errors
+  at comparable guest progress, then diagnose the next actual blocker.
+  Writable support is not yet shown to fix the nil path or reach Hello.
+  Keep 0204 separate and preserve the final temporary overlay before closing
+  the guest when useful for filesystem inspection. Do not flash this image.
 
 ## Active handoff — 2026-12-05: exact native timer and r4 comparison
 
