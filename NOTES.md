@@ -1,5 +1,58 @@
 # xnuL — working notes (angelica)
 
+## Active handoff — 2026-12-05: real phone booted with the exact QEMU 0205 kernel
+
+- User explicitly requested packing the currently running QEMU kernel into
+  xnuL and booting the real Redmi 9C, then explicitly instructed starting
+  the log reader, flashing the kernel and rebooting. **Done:** `fastboot
+  flash boot` and `fastboot reboot` both returned **OKAY**, without touching
+  other partitions. Verified exactly one device, product **angelica**,
+  unlocked bootloader, **64-MiB boot partition / 128-MiB download limit**.
+- Source kernel remains the unmodified CI **13946b6 / run 47503064575**,
+  SHA-256 **714d3a1c5b00ffa6b28949e02e8a6b915135e01486d70e6d5c82644485606d45**.
+  All ten phone payload segments match r3's actual `ram.bin` input bytes;
+  the payload differs from r3 only in the command-line field. ADT is identical.
+  No 0204, kernel rebuild, granule change or guest framebuffer-driver change.
+- Artifacts (workspace-relative):
+  `artifacts/2026-12-05/13946b6/phone-0205-8cpu-msdcwrite-fbconsole/`.
+  Flashed `xnul-boot-0205-13946b6-dma-8cpu-a53-rw-fbconsole.img`, **16,764,928
+  bytes**, SHA-256 **1d19a65506342d4c1dfb90daff249b662d8f2fd217a4b9982ff4e7e35f8985e3**.
+  Android boot v2, 2048-byte pages, stock DTB; both text and graphics-control
+  images build and round-trip successfully. `package-manifest.json`,
+  `flash-result.json`, `SHA256SUMS`, exact cmdline and build logs are there.
+- Hardware args use the prior actual 0203 phone command line with
+  `angelicafb_noconsole=0` and **`angelicamsdcwrite=1`**: eight CPUs, 4-KiB HW /
+  16-KiB VM pages, DMA/multi=0, USB=2 and touch=1, kprintf/pmap spam retained.
+  QEMU timeout overrides are absent. This run permits the bounded MSDC write
+  path on the phone; the phone is no longer restricted to QEMU-only work.
+- Added a default-preserving native loader build option **`FB_CONSOLE=1`**
+  that sets only boot video `v_display=0`, matching QEMU `--fb-console`.
+  Default remains graphics. Builder accepts only 0/1; shell syntax and
+  rejection of an invalid value checked. Sources in `xnul/{build.sh,loader.c}`;
+  README documents the option. Isolated artifact builds preserve xnul/out.
+- UDP reader started **before flashing**: PID **16801**, background shell
+  **sh_245f9a26e001Yuda7fgq7B3OWB**, 1200-second receiver,
+  `logs/udplog-0205-13946b6-fbconsole-20261205.out`. Flash command results in
+  `logs/flash-0205-13946b6-fbconsole-20261205.log`.
+  Latest inspected log: **330,298 bytes / 4,654 lines**, guest timestamp
+  **1970-01-01 00:01:47.648758**, HFS mounted, launchd and MSUEarlyBootTask
+  exec observed, no observed panic in that portion; MSDC watchdog 536–954
+  KiB/s in recent windows. Kernel printed the expected phone cmdline.
+- **User explicitly forbids further NetworkManager/profile setup: just read
+  the logs.** Attempt to activate old xnul-0201 profile failed due to MAC
+  mismatch; UDP packets were already arriving independently. No profile was
+  modified or newly created. Do not repeat NM changes.
+- Event-driven inotify panic observer PID **18859**, shell
+  **sh_245fc8581001bdL3Cny6IGLBk2**, monitors the phone log for up to 480 s.
+  It will automatically report a panic and save
+  `logs/udplog-0205-13946b6-first-panic-context.txt`; do not poll the job.
+- QEMU r3 finished by its configured time limit, independently of the flash:
+  **1800.425 host seconds**, **176 captures**, **3,181,190 bytes**, zero loss,
+  eight 4-KiB-table CPUs, no observed panic, runner exit **0**. All evidence
+  remains in r3. `framebuffer_status=blank_screen` is a known false result
+  for the text-console images; SpringBoard PID 26 was independently verified
+  despite the interleaved-log detector missing its exec. No Hello established.
+
 ## Active handoff — 2026-12-05: measured GTK/BQL boot slowdown
 
 - User requested the actual cause of the slow r3 boot. Installed **perf

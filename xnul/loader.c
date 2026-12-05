@@ -15,6 +15,10 @@
 #define BOOT_LINE_LENGTH	608
 #define PAGE_16K		0x4000UL
 
+#ifndef XNUL_FB_CONSOLE
+#define XNUL_FB_CONSOLE 0
+#endif
+
 struct payload_seg {
 	uint64_t vmaddr, vmsize, file_off, file_size;
 };
@@ -144,7 +148,8 @@ const char *loader_boot(uintptr_t dtb)
 	ba->memSize = p->mem_size;
 	ba->topOfKernelData = top;
 	ba->Video.v_baseAddr = FB_BASE;
-	ba->Video.v_display = 1;
+	/* Match QEMU --fb-console without changing the XNU kernel or FB driver. */
+	ba->Video.v_display = XNUL_FB_CONSOLE ? 0 : 1;
 	ba->Video.v_rowBytes = FB_STRIDE;
 	ba->Video.v_width = FB_W;
 	ba->Video.v_height = FB_H;

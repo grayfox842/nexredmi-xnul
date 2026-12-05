@@ -96,6 +96,12 @@ The builder checks that the ELF has no absolute relocations, converts it to a
 raw arm64 `Image`, gzips it, appends the DTB (stock `dtb` by default, override
 with `DTB=...`), and verifies the unpacked image round-trips.
 
+Set `FB_CONSOLE=1` when invoking `xnul/build.sh` to request text-mode video
+in XNU's boot arguments, matching the QEMU runner's `--fb-console`. Combine
+it with `angelicafb_noconsole=0` in the payload command line to retain visible
+kprintf output. The default remains graphics mode (`FB_CONSOLE=0`); neither
+setting modifies the XNU kernel or its framebuffer driver.
+
 ### Flash
 
 ```sh

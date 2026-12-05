@@ -6,6 +6,11 @@ set -euo pipefail
 cd "$(dirname "$0")"
 CC="clang --target=aarch64-linux-gnu"
 CFLAGS="-O2 -ffreestanding -nostdlib -fno-pic -mgeneral-regs-only -mstrict-align -fno-stack-protector -fno-jump-tables -Wall -Wextra"
+case "${FB_CONSOLE:-0}" in
+    0) ;;
+    1) CFLAGS="$CFLAGS -DXNUL_FB_CONSOLE=1" ;;
+    *) echo "FB_CONSOLE must be 0 or 1" >&2; exit 1 ;;
+esac
 DTB="${DTB:-../../ref/stock/unpacked/dtb}"
 [ -f "$DTB" ] || { echo "missing DTB: $DTB (set DTB=...)" >&2; exit 1; }
 [ -n "${CANARY:-}" ] && CFLAGS="$CFLAGS -DCANARY=1"
