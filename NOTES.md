@@ -1,5 +1,336 @@
 # xnuL — working notes (angelica)
 
+## Active handoff — 2026-12-05: exact native timer and r4 comparison
+
+- QEMU-only work continues; the target remains a real iOS Hello frame with
+  eight CPUs. No phone access, guest binary patches or framebuffer-driver
+  changes in this phase. Original payload, kernel and eMMC backing preserved.
+- Fixed the pending timer build failure: QEMU 11.1.3 has no
+  `object_property_add_uint64()` getter helper. The native board now uses
+  `object_property_add()` with a read-only uint64 visitor. Build succeeded:
+  `logs/qemu-build-native-exact-timer-r3.log`.
+- Native CPUs now opt into rational generic-counter conversion via
+  `x-exact-counter=true`: floor(ns * 13,000,000 / 1e9), with ceiling inverse
+  deadlines through `timer_mod_ns()`. Physical/virtual timer and WFE event
+  scheduling use the same inverse. Legacy virt keeps its original path.
+  `tools/qemu/patch-timer.py` is repeatable and checks exact source anchors.
+- Added actual physical/virtual timer IRQ/WFI checks on all eight CPUs to
+  the standalone MMU probe. Results in `logs/qemu-exact-timer-r3-*`:
+  native MMU/timer **61/61** in both single and multi TCG, and **61/61** with
+  single TCG + icount=0. At a requested 13,001-tick delay, deterministic IRQ
+  delivery took 13,001 ticks on every physical timer; virtual timers took
+  13,001..13,003 ticks. Native FB/QOM/exact-clock **6/6**, topology **10/10**,
+  MSDC **11/11**. Legacy FB **4/4**, topology **4/4**, MSDC **11/11**.
+  Console **56 cases**; Python compilation, shell syntax and diff checks pass.
+- Closed native r3 deliberately before replacing its visible window. Final
+  checkpoint `logs/qemu-0203-native-8cpu-r3-scan/checkpoint-before-exact-timer/`:
+  console counter **12,327,614**, complete recovered stream of exactly that
+  length, **zero loss**. Last guest timestamp **00:14:48.215649**; early boot
+  completed **00:01:54.085762**; 8/8 SGI1, HFS, launchd, SpringBoard and
+  backboardd exec observed. No observed panic/PTE-corruption/surface create/
+  framebuffer swap. Top-level `qemu_exited` is the explicit replacement.
+  See `replacement-analysis.json`, `kernel-log-complete-at-replace.txt`.
+- Symbolicated r3 samples against the exact 20H392 cache. Backboardd was
+  first in ObjC category initialization (`prepareMethodLists`), then in
+  `openat -> _os_trace_read_file_at -> _os_log_preferences_load` during
+  CoreAccessories initialization. It had not reached window-server startup
+  in those samples. Earlier r5's window-server abort is a separate observed
+  failure; absence of GPU emulation is NOT yet proof of r3's first blocker.
+  r3 logd SIGSEGV is `pthread_mutex_lock(NULL+0x40)` from `readdir`, after an
+  unchecked `fdopendir` return at main-binary 0x100014534. Why fdopendir fails
+  is unconfirmed. Evidence: r3 `backboardd-logd-symbolicated.txt` and
+  `cpu-symbols-at-replace.json`. Seven CPUs were idle in the final snapshot;
+  CPU0 was in `ml_get_timebase` called by ledger accounting, not a proven hang.
+- **Active run**: `logs/qemu-0203-native-8cpu-r4-exact-timer/`, GTK, 8 CPUs,
+  multi TCG, 900-second limit, 10-second captures, stop on panic. Same 0203
+  payload/kernel, snapshot eMMC, diagnostic sampling and finite timeout args
+  as r3; only the host timer model changed. Await its completion notification.
+  `build-manifest.json` records exact binary/payload/kernel SHA-256 values.
+  Early boot completed **00:02:13.565329**, 8/8 SGI1 and backboardd exec seen.
+  `timer-observed.json` is a paused read from the actual XNU run: all eight
+  CPU counters equal **4,312,668,041** at virtual time **331,743,695,490 ns**;
+  CNTFRQ=13,000,000 and exact mode true on all eight, matching the rational
+  conversion exactly. This verifies the emulator clock, not a hardware fix.
+- Plain extraction of QuartzCore and libsystem_c from 20H392 succeeded.
+  Avoid ipsw's ObjC/stub markup: extraction with `--objc --stubs`, and default
+  `dyld disass` analysis, hit a parser allocation failure requesting ~20 GiB.
+  Use plain `dyld extract --slide`, `llvm-nm`, `llvm-objdump` or quiet disassembly.
+- Next: inspect r4's final console/crash heap scan/screens. If it still fails
+  before rendering, isolate the first observed userland failure. Retain
+  serialized eight-CPU `--tcg-thread single --icount 3` as a comparison.
+  Keep unfinished 0204 diagnostics out of the completed QEMU commit.
+
+## Active handoff — 2026-12-05: QEMU-only native MT6765 machine
+
+- **Current user instruction supersedes hardware next steps below:** work
+  only in QEMU, model Redmi 9C CPU/RAM/4-KiB translation as closely as possible,
+  and reach an actual iOS Hello frame before discussing physical-phone tests.
+  Do not flash or otherwise operate on the phone in this phase.
+- Added **`-M mt6765-angelica`**, an independent MachineState, not a renamed
+  virt subclass. Source `tools/qemu/mt6765-angelica.c`; reproducible integration
+  via `tools/qemu/build.sh`. Native map: DRAM 0x40000000 (2..4 GiB, default 4),
+  GICD 0x0c000000, GICR 0x0c100000, 13-MHz CNTFRQ, Cortex-A53 MPIDRs
+  0..3 / 0x100..0x103, PSCI SMC at post-LK NS EL1. No virt devices or GIC
+  aliases. `--machine mt6765-angelica` retains the original payload GIC/timer
+  ADT; **do not combine with `--virt`**. Current 0203 managed RAM remains
+  0x60000000..0xc0000000 (1.5 GiB), as in the phone payload; physical 4 GiB
+  and managed 1.5 GiB are distinct budgets, not an alleged RAM expansion.
+- Initial native boot `logs/qemu-0203-native-8cpu-r1/` caught an external data
+  abort before CPU1: missing SPM register at offset 0x180, reached through
+  `angelica_reg_read`/SMP snapshots. This is a real model gap that virt did
+  not expose. Added bounded SPM/MCUCFG NS snapshot registers and ARMPLL
+  power/isolation/latch state. CPU/cluster power bits follow QEMU PSCI states;
+  NS writes cannot manufacture powered-on CPUs. Register layouts come from
+  the local MT6765 reference headers, and boot encodings from saved traces.
+  Secure firmware trampoline address is explicitly unavailable, not forged.
+- Latest tests: native topology/map/SPM/PLL **10/10**
+  (`logs/qemu-native-topology-r3/`), native MSDC **11/11**
+  (`logs/qemu-native-msdc-r3/`), executed native MMU **45/45**
+  (`logs/qemu-native-mmu-r3/`), framebuffer **4/4** before the additional QOM
+  property test (`logs/qemu-native-fb-r3/`). MMU guest exercises four separate
+  4-KiB leaves within 16 KiB, TTBR1, RO/PXN/invalid-leaf faults, ASIDs,
+  break-before-make and broadcast TLBI against warmed translations on all
+  seven secondaries, plus actual PSCI power-state snapshots. The standalone
+  probe does not modify XNU or substitute for the real pmap workload.
+- Native `r2` booted **8/8 CPUs with SGI1**, mounted HFS, exec'd launchd,
+  completed early boot at **00:01:57.220772** and exec'd SpringBoard. It was
+  explicitly checkpointed/closed at about 300 host seconds to replace it
+  with crash-string diagnostics. It did not reach a GUI. Periodic console
+  stream retained 10,928,590 bytes with zero loss; final snapshot counter
+  10,945,585 is in `checkpoint-before-crash-scan/` (tail saved separately).
+  Top-level `qemu_exited` denotes this explicit close, not a panic.
+- **Active**: `logs/qemu-0203-native-8cpu-r3-scan/`, 8 CPUs, MTTCG, one native
+  GTK window, 1200-second limit, checkpoints every 10 s, panic stop. Uses
+  `angelicasample=SpringBoard,backboardd`,
+  `angelicascan=backboardd,SpringBoard` for the pre-existing heap-string
+  diagnostic. Normal 0203 kernel/payload and snapshot eMMC, no guest code
+  patches. QEMU-only finite timeout args: both interrupt-masked scales 100,
+  `slto_us=60000000 tlto_us=30000000`. Await the completion notification.
+- **Actual XNU MMU evidence**, not inferred from options: r3 checkpoint 0004
+  `mmu.json` shows TCR_EL1 **0x22a5192519** on all eight CPUs, TG0=TG1=4096,
+  SCTLR.M=1. Native read-only QOM properties expose TCR/TTBR0/TTBR1/SCTLR;
+  runner saves them paused in every checkpoint. Later runner versions also
+  summarize this in `result.json` (`mmu_observed`).
+- `r6-ticket100` completed with the **same 3,000,000-tick** `pset0` ticket
+  timeout, 10,365,595 console bytes, zero capture loss. Root cause of the
+  ineffective override is now known: `ml_init_lock_timeout()` replaces
+  TLockTimeOut with half of LockTimeOut unless **`tlto_us`** is explicitly
+  supplied. Do not keep raising `ml-timeout-ticket-lock-scale` alone.
+- Symbolicated r5's backboardd SIGABRT against the exact 20H392 cache:
+  Objective-C/C++ terminate through dispatch_once, main return addresses
+  0x100009334 and 0x100009a00. Extracting the rootfs backboardd and resolving
+  its chained constant pointers identifies the failing initialization phase
+  as **"window server"**. Exact exception text is still needed; r3 enables
+  the existing scanner for that reason. Evidence:
+  `logs/qemu-backboardd-r5-symbolicated.txt`,
+  `logs/backboardd-init-disassembly.txt` (Apple binaries remain outside git).
+- Original v2 HFS image is mounted **read-only** at
+  `tmp/opencode/v2-root-ro/` for userland inspection. Both original rootfs
+  and emulated eMMC backing remain protected; every QEMU disk uses snapshot=on.
+- Fidelity limits remain explicit: no physical cache-coherency/DRAM timing,
+  analog PLL lock or secure power-sequencer execution, DVFS, DSI, PowerVR,
+  USB/touch. Generic timer rounds a 13-MHz period to 76 ns in stock QEMU;
+  exact rational time conversion is not implemented yet. Do not describe
+  this as a complete/cycle-accurate Redmi 9C or a proven hardware fix.
+- Runner now rejects a reused run directory. SIGINT/SIGTERM requests final
+  evidence before termination; `snapshot.py --quit` saves a consistent
+  checkpoint then closes a guest. Snapshot milestone analysis now includes
+  retained history when the ring has wrapped. Finish regression tests and
+  commit complete QEMU work without including unfinished 0204.
+
+## Active handoff — 2026-12-05: eight-core comparison and 0204 evidence
+
+- Target remains the **physical Redmi 9C**, MT6765, eight Cortex-A53 CPUs,
+  4-KB hardware tables and 16-KB VM pages, iPhone X 20H392 userland. QEMU is
+  a diagnostic stand; a QEMU boot does not establish a hardware fix. User
+  explicitly requested closing the previous framebuffer window before each
+  new visible run. Save evidence, close that QEMU, then open the replacement.
+- Eight-core QEMU now has MPIDRs `0..3,0x100..0x103`, PSCI-over-SMC and a
+  live GICR alias at `0x0c100000`. `test-topology.py`: **4/4**, MSDC **11/11**,
+  framebuffer **4/4** on this build. All eight guest CPUs initialize and pass
+  SGI1. CPU4's original data abort was the missing physical GICR alias.
+- `8cpu-screen-r2` panicked on interrupt masking at 14.15 ms against a 13.63-ms
+  budget, before HFS. Its evidence is under `checkpoint-panic/`; it was
+  explicitly closed, so its top-level `qemu_exited` result is not the panic
+  diagnosis. `8cpu-screen-r3-timeout100` increased only the early budget using
+  `ml-timeout-interrupt-masked-scale=100`: HFS, launchd, early boot completion,
+  SpringBoard exec, then a 21.43-ms interrupt-handler panic. XNU resets the
+  timeout in `machine_timeout_bsd_init()` with suffix `-b`; the first scale
+  does not survive that transition. No guest instruction patches were used.
+- `8cpu-r4-icount3`: eight CPUs with `--tcg-thread single --icount 3` and
+  unchanged timeout defaults reached HFS, launchd, early boot completion and
+  SpringBoard without an observed panic by the final replacement checkpoint.
+  Fifteen periodic captures retained 1,441,556 console bytes with zero loss;
+  `checkpoint-before-replace/` retains 1,464,186 bytes and all 8 CPUs. This
+  mode serializes guest CPU execution and cannot exclude real SMP races.
+  It was explicitly closed before r5 to respect the single-window request.
+- Runner now supports `--capture-interval`, `--stop-on-panic`, `--tcg-thread`,
+  `--icount`, and `--trace`. It appends `kernel-log-full.txt` before the ring
+  wraps, saves numbered FB/register/console checkpoints, and records any lost
+  bytes explicitly. `test-console.py`: **56 cases passed**, including retained
+  early boot evidence and a late panic after ring wrap. Python compile checks
+  and shell syntax checks passed. `--trace guest_errors,unimp` avoids massive
+  per-exception logs. Input payload, kernel and eMMC remain unchanged.
+- **Completed run**: `logs/qemu-0203-virt-emmc-8cpu-r5-timeout-b100/`, native GTK,
+  multi-threaded TCG with eight CPUs and snapshot eMMC. It stopped on a panic
+  at 825.349 host seconds, guest log reaching **00:13:19.247504**. 82 captures
+  preserved **24,908,214 console bytes with zero loss** despite ring wrapping.
+  HFS, launchd, SpringBoard and backboardd ran; there were no compressed-PTE,
+  text-corruption or slide-chain-overflow reports. There were 468 HFS node-error
+  matches and eight backboardd crash-report lines, with no surface-present log.
+  Panic: `Ticket spinlock[0xfffffff007b98880] timeout after 8161497 ticks`,
+  budget 3000000 ticks, caller `0xfffffff007aab7cc`. The lock address is
+  `_pset0+0x100`; the caller is `hw_lck_ticket_timeout_panic`. This is a
+  scheduler-lock timeout, not the phone's PTE signature. Its cause remains
+  unconfirmed. The runner saved final evidence and closed the window.
+  Both `ml-timeout-interrupt-masked-scale=100` and
+  `ml-timeout-interrupt-masked-b-scale=100` are QEMU command-line overrides;
+  no kernel or phone boot image includes them.
+- **Active run**: `logs/qemu-0203-virt-emmc-8cpu-r6-ticket100/`, same multi-threaded
+  eight-CPU setup, 900-second limit, periodic captures, plus the finite QEMU-only
+  `ml-timeout-ticket-lock-scale=100` experiment. No guest code patches. This
+  run captures **all eight CPUs' registers** (`info registers -a`) to improve
+  a repeated lock-timeout diagnosis. Only its single framebuffer window is
+  active. Inspect completion evidence; do not assume that raising this limit
+  fixes a real scheduler deadlock or the phone's corruption.
+- Real phone comparison: `0201-pio` last timestamp 00:04:09.304153, over-unwire;
+  `0202-dma` 00:04:20.200269, `_devsw_lock` abort plus slide-chain overflow;
+  `0203-dma` 00:04:18.691461, caller `0xfffffff0074263d0`, strict compressed-PTE
+  extra-bits panic. None of these logs show an IOSurface creation/FB swap.
+  Comparison counts are in `logs/qemu-hardware-comparison-0203.json`. Absence
+  of a SpringBoard exec line in a UDP capture is not proof it never exec'd.
+- The 600-second one-CPU r2 result has no observed panic in its retained tail,
+  but its 4-MiB ring wrapped. That tail includes backboardd activity, no surface
+  creation/present, and six HFS errors: attributes-file node 1, 8-KiB block,
+  zero offset/zero records. The same base disk's attribute-tree node 1 is all
+  zero on the host; this is not evidence of a random DMA overwrite. The MSDC
+  guest driver is read-only although `rootrw=1` requests a writable HFS mount;
+  further investigation is needed before attributing those errors to pmap.
+- Prepared **0204**, `xnu/patches/0204-angelica-pmap-preserve-corruption-evidence.patch`.
+  This is diagnostic, **not a corruption fix**: audit the free table's link
+  and otherwise-zero contents before allocator memset erases them; log all
+  four original PTEs and invoke the original strict compressed-PTE panic before
+  `write_pte_fast` overwrites the group. Existing post-commit checks remain.
+  Applied cleanly to an isolated copy of the actual 0203 source and compiled
+  the complete `pmap.c` to arm64 Mach-O with saved CI ANGELICA flags. Object:
+  `/tmp/opencode/pmap-0204.o`; command/log: `logs/pmap-0204-compile/`.
+  No full 0204 kernel build or hardware test has completed yet.
+- `fastboot devices` returned no devices during this work. No phone partition
+  was written. Preserve original roots, Android/recovery/firmware and backups;
+  obtain explicit confirmation before any `fastboot flash boot`.
+
+## Active handoff — 2026-12-05: QEMU pmap and native MSDC/eMMC stand
+
+- Hardware 0203 **was** built and tested, superseding the pending status below.
+  Kernel/payload/boot artifacts are in `artifacts/2026-12-01/0bda34d/` relative
+  to the workspace root. `logs/udplog-0203-dma.out:100659` reports panic caller
+  `0xfffffff0074263d0`. Disassembly of that exact kernel shows a `bl _panic`
+  at `0xfffffff0074263cc` for the `ARM_PTE_IS_COMPRESSED` extra-bits check in
+  `pmap_enter_pte` (pmap.c:5742). Thus this hardware panic is specifically the
+  corrupted compressed-PTE check, although the first corrupting write and the
+  bad PTE value are still absent from the USB capture. 0203 did not fix boot.
+- Correction to the earlier agent checkpoint: **0191 restores** the strict
+  compressed-PTE panic by removing the ANGELICA softening. The actual 0203
+  build tree agrees with 0191; the asserted patch/build-tree mismatch was a
+  misreading of the patch's deleted lines. Do not suppress this check.
+- `tools/qemu-angelica.py` now understands the payload's actual eight-byte
+  `ANGELICA` magic and the current framebuffer at `0x5e605000`. `--virt`
+  adapts the payload ADT's GIC addresses, timebase and CPU count to QEMU virt;
+  `--cmdline` changes guest boot arguments only. With `--kernel`, it captures
+  the 4-MiB kernel console ring as `kernel-log.txt` as well as FB/registers.
+- Observed baseline: QEMU Cortex-A53, one CPU, 0203, `--virt`, no MSDC model
+  passes VM/pmap and BSD initialization. The original short capture stopped
+  in `cpu_idle` while waiting for RTC; it was not a pmap hang. A 120-second
+  run reaches `rd=msdcroot0` and panics because the absent MSDC registers read
+  `0xffffffff` (`err=60 stage=dma-stop-timeout`). See
+  `logs/qemu-0203-virt-a53-120s-r2/kernel-log.txt:450-468`.
+- Added `--pmap-selftest`: redirects exactly one guest `bsd_init` BL from
+  `IOKitInitializeTime` to the already compiled-in `pmap_test`. The input
+  payload/kernel remain untouched, and `guest-patches.json` records the
+  changed instruction. This intentionally skips calendar setup/RTC waiting
+  and is **not** an unmodified userland boot. Observed result in
+  `logs/qemu-0203-virt-pmap-selftest/kernel-log.txt:314-373`: the native pmap
+  read/write/protect/ref-mod/disconnect/teardown test completes successfully,
+  with no KTEST failures. The later panic is again missing MSDC, not pmap.
+- User explicitly requested actual eMMC emulation. Implementing the MSDC0
+  controller in `tools/qemu/mt6765-msdc.c`, using QEMU's native **emmc card**
+  for card state/commands/media. Supports the polled PIO/basic-DMA register
+  paths exercised by the existing Angelica driver; descriptor DMA, IRQ
+  delivery, tuning and cycle-accurate timing are not implemented. The device
+  maps at `0x11230000` without guest driver hooks. `tools/qemu/test-msdc.py`
+  supplies MMIO/DMA qtests, `build.sh` and `angelica.mak` a minimal build.
+- Separate upstream source: `tmp/opencode/qemu-local/qemu-11.1.3/`, build
+  directory `build-angelica/`. The local build of `qemu-system-aarch64` and
+  `qemu-img` succeeded. The final board integration instantiates MSDC0 as a
+  native sysbus device and exposes the `angelica-msdc` SD bus. Native emmc
+  attaches to that bus; an earlier CLI/QOM bus-path attempt failed before
+  any guest ran and was replaced by explicit board wiring.
+- `logs/qemu-msdc-qtest-r3/result.json`: **11/11 checks passed**: clock/reset,
+  native eMMC card initialization, SWITCH/ready, byte-counted PIO/FIFO/W1C,
+  single/multi-block DMA, high DMA address above 4 GiB, invalid length,
+  STOP cancellation, snapshot-only writes, rejected descriptor DMA. The
+  controller has been exercised against the native emmc model; this is not
+  yet proof that XNU userland boots or that the hardware corruption is fixed.
+- `tools/qemu/mkemmc.py` created
+  `tmp/opencode/qemu-local/ios16-20H392-emmc-gpt.img` from the complete local
+  `xnul/out/ios16-root-20H392-nojournal-v2.img` (16 GiB). It opens the source
+  read-only and refuses an existing output. New disk: 17,181,966,336 bytes,
+  GPT `userdata` LBA 2048..33556479. Primary/backup GPT header and entry CRCs
+  and the HFSX header at the partition offset have been verified. A complete
+  `cmp --ignore-initial=0:1048576 --bytes=17179869184 SOURCE DISK` **passed**;
+  all 16 GiB of the copied root match the source byte-for-byte. `--emmc`
+  always uses QEMU `snapshot=on` for guest writes.
+- Normal 0203 one-CPU DMA boot (without `--pmap-selftest` or any guest code
+  patch), 180 seconds: **HFS mounted, launchd ran, early boot completed,
+  SpringBoard exec observed, no panic observed**. Exact console evidence in
+  `logs/qemu-0203-virt-emmc-dma/kernel-log.txt`: HFS line 495, launchd exec
+  success 552, early boot complete 13987, SpringBoard exec (PID 25) 14673.
+  USB/touch/buttons are disabled; pmap/MSDC code is unchanged. This is a
+  one-CPU QEMU result, not a reproduction or fix of the eight-CPU phone panic.
+  `result.json` originally said `incomplete_decode` due to framebuffer glyphs;
+  the complete 1,259,166-byte kernel ring did not wrap and is readable.
+  `boot-analysis.json` records the separate console/screen observations.
+- The first 600-second repeat (`logs/qemu-0203-virt-emmc-dma-600s/`) lost its
+  final capture: the attached viewer held QEMU's sole QMP client connection,
+  so the runner timed out waiting for a greeting and killed the guest. There
+  is no final console dump/result for that run; do not count it as a panic-free
+  ten-minute boot. The viewer now opens/closes QMP for each frame. Regression
+  `logs/qemu-0203-virt-emmc-dma-600s-r2/viewer-qmp-regression.json` confirms eight
+  frame captures interleaved with eight successful independent control clients.
+  Runner capture errors now write `status: capture_failed`; the injected timeout
+  test in `logs/qemu-capture-failure-selftest/` passed and reaped the guest.
+- A fresh 600-second repeat is running in
+  `logs/qemu-0203-virt-emmc-dma-600s-r2/`; wait for its completion notification.
+- User additionally requested a live Redmi 9C screen window on this PC.
+  Wayland/Xwayland is available (`DISPLAY=:1`, monitor 1920x1080). Added
+  `tools/qemu/mt6765-fb.c` for actual guest RAM scanout (720x1600 BGRA) and
+  `--display gtk` in the runner. No DSI/GPU/input emulation or guest code
+  patches. `build.sh` enables GTK/pixman; both rebuilds passed. First configure
+  failed because GTK requires explicit pixman with `--without-default-features`;
+  corrected to enable both. `test-fb.py` passes all four native display checks:
+  RGB colors/alpha, dimensions, padded stride/last pixel, unchanged guest RAM.
+  Final tests: `logs/qemu-fb-qtest-smp/` 4/4 and `logs/qemu-msdc-qtest-smp/` 11/11.
+- A real native GTK window was opened, resized to 420x950, and all 720x1600
+  pixels from QEMU screendump were compared to the paused guest framebuffer:
+  **every pixel matches** (`logs/qemu-0203-virt-emmc-screen/display-verification.json`,
+  `live-screen.png`). Guest was resumed. That visible run later exited with
+  QEMU code 0 before its 1800-second limit; no final console capture survived.
+  This exit is not evidence of a kernel panic or successful GUI startup.
+  Optional `tools/qemu/view-fb.py OUTDIR/mon.sock` can show an existing headless
+  run at 4 Hz; it releases QMP after every frame and preserves the last image
+  when QEMU disconnects. Closing the viewer does not stop its guest.
+- Added `--smp {1,2,4}` and matching ADT CPU/timer adaptation. The local QEMU
+  board uses native PSCI-over-SMC for the existing guest driver (no guest code
+  patches). First-cluster affinity is preserved; eight CPUs are not supported
+  yet. A 300-second four-CPU native GTK run is active in
+  `logs/qemu-0203-virt-emmc-4cpu-screen/`. `checkpoint-early/kernel-log.txt`
+  confirms all four CPUs initialized and passed SGI1, with CPU_ON rc=0 and no
+  observed panic at that early checkpoint. HFS/userland had not started then.
+- Next: analyze the two longer boot results, fixing actual emulation mismatches
+  before treating any guest failure as a hardware reproduction.
+  Preserve original roots and all phone partitions. No phone flashing or
+  push has been performed during this QEMU work.
+
 ## Active handoff — 2026-11-30: 0203 pmap reclaim lifetime fix
 
 - Полный аудит `pmap_page_reclaim()` выявил конкретный use-after-free в mixed-page geometry.
