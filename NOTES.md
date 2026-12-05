@@ -1,5 +1,42 @@
 # xnuL — working notes (angelica)
 
+## Active handoff — 2026-12-05: 0206 phone image ready, angelica in fastboot
+
+- User reiterates that the target is the **physical Redmi 9C**, and objects
+  to further focus on QEMU. Continue on the phone. Do not restart QEMU.
+- **CI 47516720080 succeeded**, commit
+  **9d554500910a33f755fd5c18503a95d08dc821af**; kernel and buildtree downloaded
+  into workspace `artifacts/2026-12-05/9d55450/`. Kernel SHA-256:
+  **fc6718c00d93c3d6fb7af3bd94bf2400d675ca89edab73e906a15cdba35e4f30**.
+- Phone boot image built and verified:
+  `artifacts/2026-12-05/9d55450/phone-0206-native-console/`
+  **`xnul-boot-0206-9d55450-native-console.img`**, **16,764,928 bytes**,
+  SHA-256 **e0a7b507b1b480aa2b925aef2bf20f8d36fadedfe953b649c4e5a9cd02655a98**.
+  Android boot v2/2048-byte pages, stock DTB, all ten payload segments match
+  the genuine CI Mach-O, image fits the phone's 64-MiB boot partition.
+- Compressed loader is **byte-identical** to the working graphics-control
+  phone image; **v_display=1** is retained. Same eight CPUs, 4-KiB hardware
+  tables / 16-KiB VM pages, unchanged ADT, USB logging and MSDC write setting.
+  Only native console mode/color sources changed. CI pmap, MSDC, AppleCLCD
+  and unbuffered USB-ring console sources match 0205 byte-for-byte. Payload
+  adds **angelicafb_text=1**, retains `-enable_kprintf_spam` and
+  `angelicafb_noconsole=0`, and contains **no QEMU timeout overrides**.
+- Package report: phone folder's `package-manifest.json` and `SHA256SUMS`.
+  Original graphics rollback remains
+  `artifacts/2026-12-05/13946b6/phone-0205-8cpu-msdcwrite-fbconsole/`
+  `xnul-boot-0205-13946b6-graphics-control.img` (SHA-256 c28171db...cfbd21).
+- Automatic pipeline packaged successfully. Its QEMU attempt exited before
+  the first capture (**QEMU exit 0, runner exit 1**); cause not established.
+  This is **not a passed QEMU boot** or evidence of a kernel panic. Logs:
+  `artifacts/2026-12-05/9d55450/qemu-pipeline.log` and
+  `logs/qemu-0206-native-8cpu-r1-console/`. Neither pipeline remains active.
+- Latest read-only phone check: **exactly one fastboot device**, product
+  **angelica**. Image/rollback loader equality and image hash reverified.
+  **0206 not flashed, physical kprintf visibility not yet tested.** Next
+  concrete action: obtain the required confirmation for this new boot flash,
+  start a fresh UDP 5140 reader, then `fastboot flash boot` and reboot. Never
+  `fastboot boot`; touch no other partition and make no NM/profile changes.
+
 ## Active handoff — 2026-12-05: native phone kprintf console repair prepared
 
 - User confirms the graphics-control recovery restored the physical FB, but
