@@ -1,5 +1,39 @@
 # xnuL — working notes (angelica)
 
+## Active handoff — 2026-12-05: 0206 flashed to the physical Redmi 9C
+
+- User explicitly authorized the new phone flash: **«шей шей»**. Reverified
+  exactly one fastboot device and product **angelica**, the image hash,
+  **64-MiB boot partition / 128-MiB download limit**, and the unchanged
+  working graphics loader. Note: this bootloader prints partition size as
+  bare hexadecimal **4000000**; the first decimal interpretation failed a
+  read-only preflight. Corrected parsing to hexadecimal before any flash.
+- **Done: `fastboot flash boot` OKAY**, sending **0.369 s**, writing
+  **0.225 s**, total **0.602 s**; **`fastboot reboot` OKAY**, total **0.051 s**.
+  Only `boot` was written. Image:
+  `artifacts/2026-12-05/9d55450/phone-0206-native-console/`
+  `xnul-boot-0206-9d55450-native-console.img`, **16,764,928 bytes**, SHA-256
+  **e0a7b507b1b480aa2b925aef2bf20f8d36fadedfe953b649c4e5a9cd02655a98**.
+  Original working **v_display=1** loader retained; same eight CPUs, 4-KiB
+  hardware tables / 16-KiB VM pages, ADT and phone args plus
+  **angelicafb_text=1**. Native-console opacity/mode change is kernel 0206.
+- Fresh UDP 5140 receiver **started and verified listening before flashing**:
+  PID **32754**, shell **sh_24619a87f001hher3t4oY3K3ME**, duration **1200 s**.
+  Log: **`logs/udplog-0206-9d55450-native-console-20261205.out`**. No NM/profile
+  actions. At the immediate post-reboot read it had **0 bytes**; no guest
+  boot milestone or physical kprintf visibility is established yet.
+- Flash/reboot outputs and hashes saved in the phone artifact folder's
+  **`flash-result.json`**; `package-manifest.json` now has `phone_flashed=true`.
+  Both successful results and the image SHA-256 were read back and checked.
+  Text flash log: `logs/flash-0206-9d55450-native-console-20261205.log`.
+- Event-driven first-observation watcher **PID 739**, shell
+  **sh_2461a9a2e001FJGTB1UNpHyVPb**, waits up to **480 s** for the actual
+  console-selection marker or a panic. It will notify automatically and save
+  `logs/udplog-0206-9d55450-native-console-first-observation.json`; no polling.
+  Marker sought: `ANGELICA console: native text requested, boot v_display=1`.
+  Ask the user to observe whether physical on-screen kprintf appears; a ring
+  marker proves the code path selected, not visibility on the phone panel.
+
 ## Active handoff — 2026-12-05: 0206 phone image ready, angelica in fastboot
 
 - User reiterates that the target is the **physical Redmi 9C**, and objects
