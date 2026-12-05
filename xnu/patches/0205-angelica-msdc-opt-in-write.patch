@@ -1,0 +1,399 @@
+Subject: [PATCH] angelica: opt-in, partition-bounded MSDC DMA writes
+
+Keep the default root device read-only. The explicit angelicamsdcwrite=1
+boot argument enables CMD24 DMA writes, partial-sector read/modify/write,
+raw writes, writable-disk ioctls and cache synchronization. Writes stay
+inside the selected GPT partition and remain unavailable in PIO mode.
+
+This permits a real writable HFS root in snapshot-only QEMU experiments.
+It does not claim to fix the physical-phone PTE corruption or demonstrate
+hardware write reliability. No framebuffer or page-table changes.
+
+---
+--- a/bsd/dev/angelica_msdc.c
++++ b/bsd/dev/angelica_msdc.c
+@@ -1,5 +1,5 @@
+ /*
+- * ANGELICA ANGELICA internal eMMC root device (read-only).
++ * ANGELICA internal eMMC root device (read-only unless explicitly enabled).
+  *
+  * MSDC0 (400 MHz source) in SDMMC mode, polled commands, DMA for block
+  * transfers (CMD17/CMD18) into a statically-allocated physically contiguous
+@@ -14,7 +14,8 @@
+  * ultimately to slow-mode root.  Finds one GPT partition by name (boot-arg
+  * msdcroot=, default "userdata") and exposes it as the BSD disk msdcroot0
+  * (rmsdcroot0), with 512-byte logical sectors. Root on it with rd=msdcroot0.
+- * Writes are refused.
++ * angelicamsdcwrite=1 enables bounded CMD24 DMA writes to the root partition.
++ * The default remains read-only. PIO mode does not support writes.
+  */
+ #if defined(ARM64_BOARD_CONFIG_ANGELICA)
+ #include <sys/param.h>
+@@ -143,6 +144,8 @@
+ /* R1 card status: OUT_OF_RANGE and ERROR are fatal for a READ. */
+ #define R1_OUT_OF_RANGE     (1u << 31)
+ #define R1_ERROR            (1u << 19)
++#define R1_WRITE_ERRORS     (0xfff80000u | (1u << 16) | (1u << 15) | (1u << 7))
++#define R1_CURRENT_STATE(r) (((r) >> 9) & 15u)
+ 
+ static uint8_t msdc_bounce_static[MSDC_BOUNCE_SIZE] __attribute__((aligned(4096)));
+ 
+@@ -168,6 +171,8 @@
+ 	bool multi;
+ 	bool ready;
+ 	bool pio;
++	bool writable;
++	bool cache_enabled;
+ } sm;
+ 
+ static LCK_GRP_DECLARE(angelica_msdc_grp, "angelica_msdc");
+@@ -399,6 +404,9 @@
+ 	if (opcode == 12) {
+ 		rawcmd |= (1u << 14);           /* STOP_TRANSMISSION */
+ 	}
++	if (opcode == 24) {
++		rawcmd |= (1u << 13);           /* write data direction */
++	}
+ 
+ 	for (uint32_t attempt = 0; attempt < MSDC_RETRY_COUNT; attempt++) {
+ 		uint64_t cmd_deadline = deadline;
+@@ -496,6 +504,49 @@
+ 	}
+ }
+ 
++/* A completed DMA is not sufficient: wait for card programming to finish. */
++static int
++msdc_wait_write_ready(void)
++{
++	uint64_t deadline = msdc_deadline(CMD_TIMEOUT_NS);
++	uint32_t resp = 0;
++	int error;
++
++	do {
++		error = msdc_cmd(13, sm.rca, 1, 0, &resp);
++		if (error != 0) {
++			return error;
++		}
++		if (resp & R1_WRITE_ERRORS) {
++			kprintf("ANGELICA MSDC: write status error 0x%x\n", resp);
++			return EIO;
++		}
++		if ((resp & R1_READY_FOR_DATA) && R1_CURRENT_STATE(resp) == 4) {
++			return 0;
++		}
++		delay(1);
++	} while (mach_absolute_time() < deadline);
++	return ETIMEDOUT;
++}
++
++static int
++msdc_flush_cache(void)
++{
++	uint32_t resp = 0;
++	int error;
++
++	if (!sm.cache_enabled) {
++		return msdc_wait_write_ready();
++	}
++	/* EXT_CSD FLUSH_CACHE[32] = 1. Never acknowledge an unissued flush. */
++	error = msdc_cmd(6, (3u << 24) | (32u << 16) | (1u << 8),
++	    R1B_RSPTYP, 0, &resp);
++	if (error == 0 && (resp & R1_WRITE_ERRORS)) {
++		error = EIO;
++	}
++	return error != 0 ? error : msdc_wait_write_ready();
++}
++
+ static void
+ msdc_host_width(uint32_t width)
+ {
+@@ -761,15 +812,19 @@
+  * holds the lock. Multi-block DMA reads are terminated with CMD12.
+  */
+ static int
+-msdc_xfer(uint64_t lba, uint32_t blocks, uint8_t *buf, addr64_t paddr)
++msdc_xfer(uint64_t lba, uint32_t blocks, uint8_t *buf, addr64_t paddr, bool write)
+ {
+ 	uint32_t len = blocks * MSDC_BLOCK;
+ 	bool multi = blocks > 1;
++	uint32_t opcode = write ? 24 : (multi ? 18 : 17);
+ 	int error;
+ 	proc_t p = current_proc();
+ 
+-	if (sm.pio && blocks != 1) {
++	if ((sm.pio && blocks != 1) || (write && blocks != 1)) {
+ 		return EINVAL;
++	}
++	if (write && (!sm.writable || sm.pio)) {
++		return EROFS;
+ 	}
+ 	msdc_io_tid = (int)thread_tid(current_thread());
+ 	msdc_io_pid = p != NULL ? proc_pid(p) : 0;
+@@ -808,14 +863,14 @@
+ 		msdc_wr(SDC_BLK_NUM, blocks);
+ 
+ 		sm.last_stage = "cmd";
+-		error = msdc_cmd(multi ? 18 : 17, (uint32_t)lba, 1,
++		error = msdc_cmd(opcode, (uint32_t)lba, 1,
+ 		    multi ? 2 : 1, &resp);
+ 		if (error) {
+ 			break;
+ 		}
+-		if (resp & (R1_OUT_OF_RANGE | R1_ERROR)) {
++		if (resp & (write ? R1_WRITE_ERRORS : (R1_OUT_OF_RANGE | R1_ERROR))) {
+ 			kprintf("ANGELICA MSDC: CMD%u %llu status 0x%x\n",
+-			    multi ? 18 : 17, (unsigned long long)lba, resp);
++			    opcode, (unsigned long long)lba, resp);
+ 			error = EIO;
+ 			break;
+ 		}
+@@ -849,7 +904,7 @@
+ 			if (ints & (MSDC_INT_DATTMO | MSDC_INT_DATCRCERR)) {
+ 				sm.last_stage = "data-dma-error";
+ 				kprintf("ANGELICA MSDC: CMD%u %llu DMA error int=0x%x attempt %u\n",
+-				    multi ? 18 : 17, (unsigned long long)lba, ints,
++				    opcode, (unsigned long long)lba, ints,
+ 				    attempt);
+ 				error = EIO;
+ 				break;
+@@ -861,7 +916,7 @@
+ 			if (mach_absolute_time() > deadline) {
+ 				sm.last_stage = "data-dma-timeout";
+ 				kprintf("ANGELICA MSDC: CMD%u %llu DMA timeout int=0x%x dma=0x%x attempt %u\n",
+-				    multi ? 18 : 17, (unsigned long long)lba,
++				    opcode, (unsigned long long)lba,
+ 				    msdc_rd(MSDC_INT), msdc_rd(MSDC_DMA_CFG), attempt);
+ 				error = ETIMEDOUT;
+ 				break;
+@@ -878,7 +933,11 @@
+ 		}
+ 		msdc_wr(MSDC_INT, MSDC_INT_DATAMASK);
+ 		if (error == 0) {
+-			flush_dcache((vm_offset_t)buf, len, FALSE);
++			if (write) {
++				error = msdc_wait_write_ready();
++			} else {
++				flush_dcache((vm_offset_t)buf, len, FALSE);
++			}
+ 			if (multi && cmd_ok) {
+ 				sm.last_stage = "cmd12";
+ 				msdc_stop_transfer();
+@@ -915,9 +974,9 @@
+ 	sector_pa = sm.pio ? 0 : kvtophys((vm_offset_t)sm.sector);
+ 
+ 	if (blocks == 1) {
+-		error = msdc_xfer(lba, 1, sm.sector, sector_pa);
++		error = msdc_xfer(lba, 1, sm.sector, sector_pa, false);
+ 	} else if (sm.multi) {
+-		error = msdc_xfer(lba, blocks, sm.bounce, sm.dma_pa);
++		error = msdc_xfer(lba, blocks, sm.bounce, sm.dma_pa, false);
+ 		if (error != 0) {
+ 			kprintf("ANGELICA MSDC: multi read %u blocks at 0x%llx failed, "
+ 			    "falling back to single blocks\n", blocks,
+@@ -927,7 +986,7 @@
+ 	}
+ 	if (blocks > 1 && !sm.multi) {
+ 		for (uint32_t i = 0; i < blocks; i++) {
+-			error = msdc_xfer(lba + i, 1, sm.sector, sector_pa);
++			error = msdc_xfer(lba + i, 1, sm.sector, sector_pa, false);
+ 			if (error != 0) {
+ 				break;
+ 			}
+@@ -944,6 +1003,32 @@
+ msdc_read_sector(uint64_t lba)
+ {
+ 	return msdc_read_blocks(lba, 1);
++}
++
++/* Keep writes single-block even when multi-block reads are enabled. */
++static int
++msdc_write_blocks(uint64_t lba, uint32_t blocks)
++{
++	uint8_t *buffer = blocks == 1 ? sm.sector : sm.bounce;
++	addr64_t physical = blocks == 1 ? kvtophys((vm_offset_t)sm.sector) : sm.dma_pa;
++	int error;
++
++	if (!sm.writable || sm.pio) {
++		return EROFS;
++	}
++	if (blocks == 0 || blocks > sm.bounce_size / MSDC_BLOCK ||
++	    lba < sm.first_block || lba - sm.first_block >= sm.nblocks ||
++	    blocks > sm.nblocks - (lba - sm.first_block)) {
++		return EINVAL;
++	}
++	for (uint32_t i = 0; i < blocks; i++) {
++		error = msdc_xfer(lba + i, 1, buffer + i * MSDC_BLOCK,
++		    physical + i * MSDC_BLOCK, true);
++		if (error) {
++			return error;
++		}
++	}
++	return 0;
+ }
+ 
+ static int
+@@ -1150,7 +1235,7 @@
+ 	if (!sm.ready) {
+ 		return ENXIO;
+ 	}
+-	return (flags & FWRITE) ? EROFS : 0;
++	return (flags & FWRITE) && !sm.writable ? EROFS : 0;
+ }
+ 
+ static int
+@@ -1167,13 +1252,15 @@
+ 	uint64_t off = (uint64_t)buf_blkno(bp) * sm.secsize;
+ 	uint32_t count = buf_count(bp);
+ 	uint64_t part_bytes = sm.nblocks * MSDC_BLOCK;
++	bool read = (buf_flags(bp) & B_READ) != 0;
+ 
+ 	buf_setresid(bp, count);
+-	if (!(buf_flags(bp) & B_READ)) {
++	if (!read && !sm.writable) {
+ 		error = EROFS;
+ 		goto done;
+ 	}
+-	if (off > part_bytes || count > part_bytes - off) {
++	if (buf_blkno(bp) < 0 || (uint64_t)buf_blkno(bp) > UINT64_MAX / sm.secsize ||
++	    off > part_bytes || count > part_bytes - off) {
+ 		error = EINVAL;
+ 		goto done;
+ 	}
+@@ -1193,14 +1280,18 @@
+ 
+ 		msdc_lock_acquire();
+ 		sm.last_stage = "strategy";
+-		error = msdc_read_blocks(sm.first_block + pos / MSDC_BLOCK, blocks);
+-		if (error == 0) {
++		uint64_t lba = sm.first_block + pos / MSDC_BLOCK;
++		uint8_t *buffer = blocks > 1 ? sm.bounce : sm.sector;
++		if (read || in != 0 || want % MSDC_BLOCK != 0) {
++			error = msdc_read_blocks(lba, blocks);
++		}
++		if (error == 0 && read) {
+ 			sm.last_stage = "copy-lock";
+-			if (blocks > 1) {
+-				memcpy(vaddr + done, sm.bounce + in, want);
+-			} else {
+-				memcpy(vaddr + done, sm.sector + in, want);
+-			}
++			memcpy(vaddr + done, buffer + in, want);
++		} else if (error == 0) {
++			sm.last_stage = "copy-write";
++			memcpy(buffer + in, vaddr + done, want);
++			error = msdc_write_blocks(lba, blocks);
+ 		}
+ 		msdc_lock_release();
+ 		if (error) {
+@@ -1252,13 +1343,13 @@
+ 		*o = sm.nblocks * MSDC_BLOCK / sm.secsize;
+ 		return 0;
+ 	case DKIOCISWRITABLE:
+-		*f = 0;
++		*f = sm.writable;
+ 		return 0;
+ 	case DKIOCGETMAXBLOCKCOUNTREAD:
+ 		*o = MAX(1u, sm.bounce_size / sm.secsize);
+ 		return 0;
+ 	case DKIOCGETMAXBLOCKCOUNTWRITE:
+-		*o = 0;
++		*o = sm.writable ? MAX(1u, sm.bounce_size / sm.secsize) : 0;
+ 		return 0;
+ 	case DKIOCGETMAXSEGMENTCOUNTREAD:
+ 	case DKIOCGETMAXSEGMENTCOUNTWRITE:
+@@ -1271,6 +1362,16 @@
+ 	case DKIOCISFORMATTED:
+ 		*f = 1;
+ 		return 0;
++	case DKIOCSYNCHRONIZECACHE: {
++		int error;
++		if (!sm.writable) {
++			return EROFS;
++		}
++		msdc_lock_acquire();
++		error = msdc_flush_cache();
++		msdc_lock_release();
++		return error;
++	}
+ 	default:
+ 		return ENOTTY;
+ 	}
+@@ -1301,9 +1402,12 @@
+ }
+ 
+ static int
+-angelica_msdc_write(__unused dev_t dev, __unused struct uio *uio, __unused int ioflag)
+-{
+-	return EROFS;
++angelica_msdc_write(dev_t dev, struct uio *uio, __unused int ioflag)
++{
++	if (!sm.writable) {
++		return EROFS;
++	}
++	return physio(angelica_msdc_strategy, NULL, dev, B_WRITE, minphys, uio, (int)sm.secsize);
+ }
+ 
+ static const struct bdevsw angelica_msdc_bdevsw = {
+@@ -1341,6 +1445,7 @@
+ 	unsigned int size = 0;
+ 	char want[64] = "userdata";
+ 	uint32_t fast = 1, multi = 1, width = 1, div = 0, pio = 0;
++	uint32_t write = 0;
+ 	uint64_t clk = MSDC_DEFAULT_HZ;
+ 	uint32_t cmd_edge = 0, rdata_edge = 0, wdata_edge = 0;
+ 	uint32_t ddr = 0;
+@@ -1359,6 +1464,7 @@
+ 	PE_parse_boot_argn("angelicamsdcfast", &fast, sizeof(fast));
+ 	PE_parse_boot_argn("angelicamsdcmulti", &multi, sizeof(multi));
+ 	PE_parse_boot_argn("angelicamsdcpio", &pio, sizeof(pio));
++	PE_parse_boot_argn("angelicamsdcwrite", &write, sizeof(write));
+ 	PE_parse_boot_argn("angelicamsdcwidth", &width, sizeof(width));
+ 	PE_parse_boot_argn("angelicamsdcclk", &clk, sizeof(clk));
+ 	PE_parse_boot_argn("angelicamsdcdiv", &div, sizeof(div));
+@@ -1381,6 +1487,10 @@
+ 	sm.secsize = DEV_BSIZE;
+ 
+ 	sm.pio = pio != 0;
++	sm.writable = write != 0 && !sm.pio;
++	if (write != 0 && sm.pio) {
++		kprintf("ANGELICA MSDC: writes unavailable with PIO reads\n");
++	}
+ 	sm.dma = (vm_offset_t)msdc_bounce_static;
+ 	sm.dma_pa = sm.pio ? 0 : kvtophys((vm_offset_t)msdc_bounce_static);
+ 	sm.bounce = msdc_bounce_static;
+@@ -1456,6 +1566,23 @@
+ 	kprintf("ANGELICA MSDC: regs %p cfg=0x%x sdc_cfg=0x%x sts=0x%x fifo=0x%x int=0x%x\n",
+ 	    (void *)sm.regs, msdc_rd(MSDC_CFG), msdc_rd(SDC_CFG),
+ 	    msdc_rd(SDC_STS), msdc_rd(MSDC_FIFOCS), msdc_rd(MSDC_INT));
++	if (error == 0 && sm.writable) {
++		uint32_t resp = 0;
++		/* Read EXT_CSD to honor the card's cache state on synchronize. */
++		msdc_wr(MSDC_CFG, msdc_rd(MSDC_CFG) | MSDC_CFG_PIO);
++		msdc_wr(SDC_BLK_NUM, 1);
++		error = msdc_cmd(8, 0, 1, 1, &resp);
++		if (error == 0 && (resp & R1_WRITE_ERRORS)) {
++			error = EIO;
++		}
++		if (error == 0) {
++			error = msdc_pio_read(0, sm.sector, MSDC_BLOCK);
++		}
++		if (error == 0) {
++			sm.cache_enabled = (sm.sector[33] & 1) != 0;
++			kprintf("ANGELICA MSDC: write cache %u\n", sm.cache_enabled);
++		}
++	}
+ 	msdc_lock_release();
+ 	if (error) {
+ 		panic("ANGELICA MSDC: init failed err=%d stage=%s cfg=0x%x sdc_cfg=0x%x sts=0x%x fifo=0x%x int=0x%x",
+@@ -1476,8 +1603,9 @@
+ 	devfs_make_node(sm.bdev, DEVFS_BLOCK, UID_ROOT, GID_OPERATOR, 0640, "msdcroot0");
+ 	devfs_make_node(makedev(sm.cmajor, 0), DEVFS_CHAR, UID_ROOT, GID_OPERATOR, 0640, "rmsdcroot0");
+ 	sm.ready = true;
+-	kprintf("ANGELICA MSDC: \"%s\": first block 0x%llx, %llu MiB, read-only\n",
+-	    want, sm.first_block, sm.nblocks * MSDC_BLOCK >> 20);
++	kprintf("ANGELICA MSDC: \"%s\": first block 0x%llx, %llu MiB, %s\n",
++	    want, sm.first_block, sm.nblocks * MSDC_BLOCK >> 20,
++	    sm.writable ? "read-write (explicit opt-in)" : "read-only");
+ 	kprintf("ANGELICA MSDC: starting post-root hooks\n");
+ 	kprintf("ANGELICA MSDC: hook sample start\n");
+ 	angelica_sample_start();

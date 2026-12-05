@@ -1,5 +1,63 @@
 # xnuL — working notes (angelica)
 
+## Active handoff — 2026-12-05: r4 first-throw evidence and opt-in MSDC writes
+
+- Completed QEMU implementation committed as **87a7328**. Unfinished 0204
+  PTE diagnostics remain untracked and were not included. All work remains
+  QEMU-only; no phone commands or framebuffer-driver modifications.
+- Native r4 exact-timer run completed its full **900.771 host seconds**:
+  **89 captures**, **19,798,084 console bytes**, **zero loss**, all 8 CPUs
+  using 4-KiB TG0/TG1. Final guest log timestamp **00:14:43.708910**. No
+  kernel panic, no surface creation or FB swap, and no Hello frame.
+- **Exact backboardd exception now captured**, not inferred from abort:
+  `NSInvalidArgumentException`, `-[NSURL initFileURLWithPath:]: nil string
+  parameter`. First-throw stack resolves to BaseBoard's
+  `-[BSSystemContainerForCurrentProcessPathProvider libraryPath]` and
+  `cachesPath`, then backboardd main-binary **0x10001d858** during its
+  window-server initialization phase. Evidence in r4:
+  `completion-analysis.json`, `backboardd-first-throw-symbolicated.txt`,
+  `kernel-log-full.txt:220539..220545`. Do not attribute this exception to a
+  missing GPU. The failed system-container path is the observed first cause;
+  why its provider returns nil still needs an integration test.
+- Confirmed mismatch: 0203's `rootrw=1` requests a writable HFS root, but the
+  BSD MSDC open/strategy/raw-write paths return EROFS and DKIOCISWRITABLE=0.
+  Original HFS and eMMC attributes forks match: valid empty B-tree, depth=0,
+  rootNode=0, records=0, 8192-byte nodes, node 1 all zero. Source image mtime
+  matches mkemmc metadata; header/initial-tree hashes match. An attempt to
+  populate the empty tree without block writes is a hypothesis for later HFS
+  node-1 errors, not evidence of a DMA overwrite. Read-only report:
+  `logs/qemu-root-v2-attribute-tree.json`.
+- Prepared **0205-angelica-msdc-opt-in-write.patch**, isolated from 0204:
+  default remains read-only; `angelicamsdcwrite=1` permits partition-bounded
+  CMD24 DMA writes, partial-sector RMW, raw writes, writable-disk ioctls,
+  programming-completion checks and cache synchronization. PIO writes are
+  rejected. Card cache state is read from EXT_CSD; an enabled cache is flushed
+  using its actual command, with failures propagated. No guest code patches
+  by the emulator and no changes to pmap/FB. Only temporary eMMC overlays may
+  be used for integration testing.
+- Complete modified BSD driver **cross-compiled successfully with zero
+  diagnostics** using the saved 0203 BSD flags and generated headers.
+  `logs/msdc-0205-compile/{command.json,cwd.txt,clang.log}`;
+  object `/tmp/opencode/angelica_msdc-0205.o`. Do not reuse OSFMK pmap flags
+  for BSD compilation: they omit BSD_BUILD/BSD_KERNEL_PRIVATE.
+- **213 buffering/bounds/error tests passed under ASan+UBSan**, compiling the
+  actual driver strategy/write-buffer functions with a memory-backed transport;
+  not a hardware DMA test. Read-only default, partial sectors, 64-KiB chunk
+  boundaries, negative/overflow offsets, end bounds, errors and normal reads
+  covered. QEMU native eMMC protocol **12/12** including EXT_CSD PIO and CMD13
+  ready/TRAN status after CMD24, with snapshot backing unchanged.
+- GitHub CLI was absent; a checksum-verified local copy is now in
+  `/tmp/opencode/github-cli/gh`. Wrapper `run-gh.py` loads the existing
+  askpass credential in memory and never prints it. Always specify
+  **`-R grayfox842/nexredmi-xnul`** for this project's CI. The `kakaed` remote
+  redirects there; origin is a different repo and `agent` is unavailable.
+  Kernel patch set at 87a7328 is byte-identical to artifact commit 0bda34d.
+- Next: finish/commit 0205, build it in CI without 0204, then boot its normal
+  payload with eight CPUs and `angelicamsdcwrite=1` against snapshot eMMC.
+  Check whether system-container lookup and HFS node-1 errors change, then
+  diagnose the next actual failure. No claim yet that writable-root support
+  fixes the nil container path or reaches Hello.
+
 ## Active handoff — 2026-12-05: exact native timer and r4 comparison
 
 - QEMU-only work continues; the target remains a real iOS Hello frame with

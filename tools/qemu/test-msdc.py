@@ -116,6 +116,11 @@ def run(binary, outdir, machine='virt,gic-version=3'):
                 assert q.command(13, 0x10000) & 0x100
                 passed.append('eMMC SWITCH and ready status')
                 q.wr(0x00, 1 | 8)
+                q.command(8, dtype=1)
+                ext_csd = b''.join(struct.pack('<I', q.rd(0x1c)) for _ in range(128))
+                assert len(ext_csd) == 512 and ext_csd[33] == 0
+                assert q.rd(0x0c) & XFER
+                passed.append('PIO EXT_CSD cache-state query for opt-in write driver')
                 q.command(17, 4096, dtype=1)
                 q.wr(0x0c, CMDRDY)
                 assert not q.rd(0x0c) & CMDRDY
@@ -166,6 +171,9 @@ def run(binary, outdir, machine='virt,gic-version=3'):
                 passed.append('DMA STOP cancels pending transfer')
                 q.command(24, 4096, dtype=1, write=True)
                 assert q.dma(RAM, 512) & XFER
+                status = q.command(13, 0x10000)
+                assert status & 0x100 and (status >> 9) & 15 == 4
+                assert not status & 0xfff98080
                 q.command(17, 4096, dtype=1)
                 assert q.dma(HIGH_RAM, 512) & XFER
                 assert q.read(HIGH_RAM, 512) == sentinel

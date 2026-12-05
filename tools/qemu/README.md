@@ -150,6 +150,26 @@ Use the iOS 16.7.16 / 20H392 root for this port. The stand's `--emmc` option
 always requests QEMU `snapshot=on`, so writes remain in a temporary overlay
 and both source images are preserved. That overlay is discarded at shutdown.
 
+### Writable-root experiment
+
+Kernel 0203's BSD MSDC driver rejects writes even with `rootrw=1`; enabling
+QEMU's writable snapshot backend alone cannot make that kernel writable.
+Patch 0205 adds an explicit `angelicamsdcwrite=1` opt-in to the kernel.
+Without that argument the device remains read-only. The opt-in implements
+single-block CMD24 DMA writes bounded by the selected GPT partition,
+partial-sector read/modify/write, card-programming completion and cache
+synchronization. PIO writes are unsupported. Keep this experiment on the
+stand's temporary snapshot disk until the complete kernel path is verified.
+
+The buffering test compiles the actual patched strategy/write-buffer
+functions against a memory disk and runs ASan/UBSan checks. It complements
+the real QEMU eMMC protocol tests; it does not establish DMA correctness:
+
+```sh
+python3 tools/qemu/test-msdc-write-driver.py \
+    /path/to/patched/xnu/bsd/dev/angelica_msdc.c NEW_WRITE_TEST_LOG_DIR
+```
+
 ## Boot
 
 ```sh
