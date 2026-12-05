@@ -1,5 +1,48 @@
 # xnuL — working notes (angelica)
 
+## Active handoff — 2026-12-05: screen identifies 0206 pmap free-list corruption
+
+- User supplied the physical panic-screen transcription, with duplicated
+  characters. This **resolves the missing panic reason** in the previous
+  handoff: `pmap_tt_allocate: tt_entry_free=0x1ac16c022a0a481c is not
+  hardware-page aligned`. Kernel remains **0206 / 9d55450 / CI 47516720080**;
+  no additional build, reboot or flash. This is confirmed pmap allocator
+  metadata corruption, not merely an adjacent shared-cache warning.
+- Checked the actual CI source retained at
+  `artifacts/2026-12-05/9d55450/verified-sources/osfmk/arm/pmap/pmap.c`:
+  lines **3534-3549** lock the pmap, obtain `pmap->tt_entry_free`, and panic
+  on a non-page-aligned head; the next-link read begins at **3574**. The bad
+  value has a **0x81c** offset within a 4-KiB page. Do not remove this check.
+  It detects the corruption; the first incorrect write is still unknown.
+- Preserve screen evidence outside git:
+  `logs/panic-0206-user-screen-20261205.txt`, containing the raw supplied
+  transcription plus a deliberately limited normalized excerpt. Other
+  OCR-distorted addresses/fields/line numbers have not been normalized as
+  established facts. The suspicious interleaved USB free-head value now has
+  independent screen corroboration for its normalized value above.
+- Historical comparison of **50 `udplog-*.out` files** found the same
+  alignment-panic text in **0197** (`0xf5ed6a2af4b22249`, splitlines line
+  **102655**) and **0199** (`0xc900c900c9005b`, line **96883**).
+  **0202-dma**, line **100290**, already has
+  `vm_shared_region_slide_page() offset overflow` in the data-abort panic
+  capture. Neither old alignment-panic capture has an intact chain64 or
+  shared-region offset-overflow marker. Thus this **combination** is newly
+  observed in the checked captures; neither component is new to the port.
+  SMP interleaving and missing captures limit claims about all port history.
+- The exact 0206 kernel has `bl _panic` at **0xfffffff007425f74**, returning
+  to **0xfffffff007425f78**, consistent with a conservative reading of the
+  screen caller. This is additional binary corroboration, not a recovered
+  backtrace or proof of the first corrupting instruction.
+- Status: stable boot and the original corruption are **not fixed**. Joint
+  shared-cache/table-list failures may share a cause, but ordering, a common
+  writer, DMA involvement and pmap lifetime bugs remain unproven. Next work
+  should preserve free-list links before use and audit their writers/owner
+  lifetime, alongside identifying the failing shared-cache page. Character
+  duplication on screen does not establish the writer of the bad pointer.
+- Keep unlimited UDP capture **PID 5287 / port 5140 / duration 0** running.
+  Native text console remains verified. Obtain explicit user confirmation
+  before any further destructive phone operation.
+
 ## Active handoff — 2026-12-05: physical 0206 panic confirmed; stability unresolved
 
 - User reports **«ля у нас паника..»**. Confirmed a fresh panic dump in the
