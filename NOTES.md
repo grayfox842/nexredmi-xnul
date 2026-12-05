@@ -1,5 +1,26 @@
 # xnuL — working notes (angelica)
 
+## Active handoff — 2026-12-05: 0207 CI passed; consolidate development branches
+
+- Verified **CI 47524139556** completed successfully at **13:24:51 UTC**
+  for **b004ff7ee246984b3203e119a7c915cb998ddcc8**. Both `xnu-kernel`
+  and `xnu-buildtree` artifacts are downloaded under
+  `artifacts/2026-12-05/b004ff7/`. Both ZIP SHA-256 digests match GitHub's
+  artifact digests and ZIP CRC checks pass. Kernel **17,266,616 bytes**,
+  SHA-256 **db628ce721338ac3a8b7d325839b346dd5073af731b4d708a6702858444a5a7a**,
+  matches its `SHA256SUMS`. CI buildtree `pmap.c` matches the locally
+  compiled 0207 candidate byte-for-byte. Details: `verification.json`.
+- At the user's explicit request, renamed remote
+  `pmap-0207-mixed-reuse-20261205` to **angelica-dev** without changing its
+  commit, and deleted remote `qemu-0205-rw-20261205` and
+  `native-console-0206-20261205`. Both deleted tips are ancestors of 0207.
+  Re-read GitHub branches: exactly **angelica**, **angelica-dev** and
+  **angelica-15.8.8** remain. Use the existing development branch for future
+  work rather than creating a branch for each diagnostic build.
+- Mixed-page regression execution remains pending. No phone reboot, flash
+  or partition write. Unlimited UDP receiver **5287 / 5140 / duration 0**
+  is still running; preserve it and all pre-existing worktree changes.
+
 ## Active handoff — 2026-12-05: 0207 mixed-page regression and early evidence candidate
 
 - User explicitly requests finding and fixing the pmap problem. Audited the
