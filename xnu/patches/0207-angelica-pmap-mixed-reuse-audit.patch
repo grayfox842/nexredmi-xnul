@@ -1,0 +1,182 @@
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -3572,6 +3572,32 @@
+ #endif
+ 
+ 		tt_free_next = tt_free_cur->next;
++#if defined(ARM64_BOARD_CONFIG_ANGELICA)
++		/* A free table contains only its list link. Audit before erasing it. */
++		const pt_attr_t * const free_attr = pmap_get_pt_attr(pmap);
++		if (__improbable(tt_free_next == tt_free_cur ||
++		    ((uintptr_t)tt_free_next & (pt_attr_page_size(free_attr) - 1)))) {
++			const uint64_t *words = (const uint64_t *)tt_free_cur;
++			kprintf("ANGELICA PTFREE: table=%p next=%p pmap=%p level=%u pa=0x%llx\n",
++			    tt_free_cur, tt_free_next, pmap, level,
++			    (uint64_t)ml_static_vtop((vm_offset_t)tt_free_cur));
++			kprintf("ANGELICA PTFREE: words=%016llx/%016llx/%016llx/%016llx/%016llx/%016llx/%016llx/%016llx\n",
++			    words[0], words[1], words[2], words[3], words[4], words[5], words[6], words[7]);
++			panic("%s: poisoned free link table=%p next=%p pmap=%p level=%u",
++			    __func__, tt_free_cur, tt_free_next, pmap, level);
++		}
++		const pt_entry_t * const free_pte = (const pt_entry_t *)tt_free_cur;
++		for (unsigned int slot = 1;
++		    slot < pt_attr_page_size(free_attr) / sizeof(*free_pte); slot++) {
++			if (__improbable(free_pte[slot] != ARM_PTE_EMPTY)) {
++				kprintf("ANGELICA PTFREE: table=0x%llx next=0x%llx slot=%u value=0x%llx pmap=0x%llx level=%u\n",
++				    (uint64_t)tt_free_cur, (uint64_t)tt_free_next, slot,
++				    (uint64_t)free_pte[slot], (uint64_t)pmap, level);
++				panic("%s: modified free table=%p slot=%u value=0x%llx pmap=%p level=%u",
++				    __func__, tt_free_cur, slot, (uint64_t)free_pte[slot], pmap, level);
++			}
++		}
++#endif
+ 		tt_free_cur->next = NULL;
+ 		memset(tt_free_cur, 0, pt_attr_page_size(pmap_get_pt_attr(pmap)));
+ 		__builtin_arm_dmb(DMB_ISHST);
+@@ -5715,6 +5741,19 @@
+ 		}
+ 		pmap_assert_locked(pmap, PMAP_LOCK_EXCLUSIVE);
+ 		*old_pte = *pte_p;
++#if defined(ARM64_BOARD_CONFIG_ANGELICA)
++		/* Preserve the bad group before write_pte_fast replaces all four PTEs. */
++		if (__improbable(((*old_pte & 0x3) == 0) &&
++		    (*old_pte & ARM_PTE_COMPRESSED) &&
++		    (*old_pte & ~ARM_PTE_COMPRESSED_MASK))) {
++			kprintf("ANGELICA PTEBAD: pmap=0x%llx va=0x%llx ptep=0x%llx new=0x%llx old=0x%llx/0x%llx/0x%llx/0x%llx\n",
++			    (uint64_t)pmap, (uint64_t)v, (uint64_t)pte_p, (uint64_t)new_pte,
++			    (uint64_t)pte_p[0], (uint64_t)pte_p[1],
++			    (uint64_t)pte_p[2], (uint64_t)pte_p[3]);
++			/* Keep the original strict panic, now before the destructive store. */
++			(void)ARM_PTE_IS_COMPRESSED(*old_pte, pte_p);
++		}
++#endif
+ 		if (*old_pte == new_pte) {
+ 			/* Another thread completed this operation. Nothing to do here. */
+ 			success = true;
+@@ -14366,6 +14405,116 @@
+ 	T_LOG("Testing successful!");
+ 	return 0;
+ }
++
++#if defined(ARM64_BOARD_CONFIG_ANGELICA)
++/* Exercise all four hardware subpages and packed-table reuse, not only PTE 0. */
++static void
++pmap_test_mixed_group(pmap_t pmap, vm_map_address_t va, pmap_paddr_t pa)
++{
++	pmap_lock(pmap, PMAP_LOCK_EXCLUSIVE);
++	pt_entry_t *ptep = pmap_pte(pmap, va);
++	if (ptep == PT_ENTRY_NULL) {
++		panic("mixed pmap test: missing table va=0x%llx", (uint64_t)va);
++	}
++	for (unsigned int sub = 0; sub < 4; sub++) {
++		if (((ptep[sub] & ARM_PTE_TYPE_VALID) != ARM_PTE_TYPE) ||
++		    pte_to_pa(ptep[sub]) != pa + sub * ARM_PGBYTES ||
++		    !pte_is_wired(ptep[sub]) ||
++		    ptep_get_va(ptep + sub) != va + sub * ARM_PGBYTES) {
++			panic("mixed pmap test: bad group va=0x%llx sub=%u pte=0x%llx pa=0x%llx",
++			    (uint64_t)va, sub, (uint64_t)ptep[sub], (uint64_t)pa);
++		}
++	}
++	pmap_unlock(pmap, PMAP_LOCK_EXCLUSIVE);
++}
++
++static void
++pmap_test_mixed_free_list(pmap_t pmap)
++{
++	pmap_lock(pmap, PMAP_LOCK_EXCLUSIVE);
++	tt_free_entry_t *node = (tt_free_entry_t *)pmap->tt_entry_free;
++	unsigned int count = 0;
++	while (node != NULL) {
++		if (((uintptr_t)node & (ARM_PGBYTES - 1)) != 0 || ++count > 128) {
++			panic("mixed pmap test: bad free list node=%p count=%u", node, count);
++		}
++		pt_desc_t *ptdp = ptep_get_ptd((pt_entry_t *)node);
++		const ptd_info_t *info = ptd_get_info(ptdp, (pt_entry_t *)node);
++		if (ptdp->pmap != pmap || info->refcnt || info->wiredcnt || info->enter_pins ||
++		    ptdp->va[ptd_get_index(ptdp, (pt_entry_t *)node)] != (vm_offset_t)-1) {
++			panic("mixed pmap test: live free node=%p owner=%p ref=%u wires=%u pins=%u",
++			    node, ptdp->pmap, info->refcnt, info->wiredcnt, info->enter_pins);
++		}
++		node = node->next;
++	}
++	pmap_unlock(pmap, PMAP_LOCK_EXCLUSIVE);
++}
++
++static void
++pmap_test_mixed_reuse(void)
++{
++	if (!TEST_PAGE_RATIO_4) {
++		return;
++	}
++	T_LOG("ANGELICA mixed pmap: start four-subpage and packed-table reuse test");
++	vm_page_t pages[2] = { vm_page_grab(), vm_page_grab() };
++	if (pages[0] == VM_PAGE_NULL || pages[1] == VM_PAGE_NULL) {
++		panic("mixed pmap test: cannot grab data pages");
++	}
++	pmap_paddr_t pas[2] = {
++		ptoa(VM_PAGE_GET_PHYS_PAGE(pages[0])),
++		ptoa(VM_PAGE_GET_PHYS_PAGE(pages[1]))
++	};
++	for (unsigned int round = 0; round < 32; round++) {
++		pmap_t pmap = pmap_create_options(NULL, 0, PMAP_CREATE_64BIT);
++		if (pmap == PMAP_NULL) {
++			panic("mixed pmap test: cannot create pmap");
++		}
++		const uint64_t twig_size = pt_attr_twig_size(pmap_get_pt_attr(pmap));
++		for (unsigned int slot = 0; slot < 16; slot++) {
++			const vm_map_address_t va = (slot + 1) * twig_size;
++			for (unsigned int replacement = 0; replacement < 2; replacement++) {
++				const pmap_paddr_t pa = pas[replacement];
++				kern_return_t kr = pmap_enter_addr(pmap, va, pa,
++				    VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, 0, true);
++				if (kr != KERN_SUCCESS) {
++					panic("mixed pmap test: enter failed kr=%d", kr);
++				}
++				pmap_test_mixed_group(pmap, va, pa);
++				for (unsigned int sub = 0; sub < 4; sub++) {
++					const vm_offset_t offset = sub * ARM_PGBYTES;
++					volatile uint64_t *word = (volatile uint64_t *)phystokv(pa + offset);
++					*word = 0;
++					if (pmap_test_write(pmap, va + offset, false) || *word != 0xdec0de) {
++						panic("mixed pmap test: wrong physical subpage slot=%u sub=%u", slot, sub);
++					}
++				}
++			}
++		}
++		for (unsigned int step = 0; step < 16; step++) {
++			/* Odd stride visits every slot while varying the order between rounds. */
++			const unsigned int slot = (step * 5 + round) & 15;
++			const vm_map_address_t va = (slot + 1) * twig_size;
++			pmap_change_wiring(pmap, va, false);
++			pmap_remove(pmap, va, va + PAGE_SIZE);
++			if (pmap_find_pa(pmap, va) != 0) {
++				panic("mixed pmap test: removed mapping remains va=0x%llx", (uint64_t)va);
++			}
++			pmap_test_mixed_free_list(pmap);
++			for (unsigned int remaining = step + 1; remaining < 16; remaining++) {
++				const unsigned int live_slot = (remaining * 5 + round) & 15;
++				pmap_test_mixed_group(pmap, (live_slot + 1) * twig_size, pas[1]);
++			}
++		}
++		pmap_destroy(pmap);
++	}
++	vm_page_lock_queues();
++	vm_page_free(pages[0]);
++	vm_page_free(pages[1]);
++	vm_page_unlock_queues();
++	T_LOG("ANGELICA mixed pmap: PASS rounds=32 tables=512 subpage_writes=4096");
++}
++#endif /* ARM64_BOARD_CONFIG_ANGELICA */
+ #endif /* __arm64__ */
+ 
+ kern_return_t
+@@ -14386,6 +14535,9 @@
+ #endif /* __ARM_MIXED_PAGE_SIZE__ */
+ 
+ #endif /* __arm64__ */
++#if defined(__arm64__) && defined(ARM64_BOARD_CONFIG_ANGELICA)
++	pmap_test_mixed_reuse();
++#endif
+ 	T_PASS("completed pmap_test successfully");
+ 	return KERN_SUCCESS;
+ }

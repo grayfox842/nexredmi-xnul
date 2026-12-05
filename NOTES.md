@@ -1,5 +1,43 @@
 # xnuL — working notes (angelica)
 
+## Active handoff — 2026-12-05: 0207 mixed-page regression and early evidence candidate
+
+- User explicitly requests finding and fixing the pmap problem. Audited the
+  exact **0206 / 9d55450 / CI 47516720080** source in an isolated buildtree:
+  `/tmp/opencode/pmap-0207-audit/`. No root cause is proven and no claim of
+  a completed stability fix is justified yet. No phone partition changed.
+- Created **0207-angelica-pmap-mixed-reuse-audit.patch**. It preserves bad
+  free-table links and contents **before** memset/head promotion, preserving
+  the existing strict panic; also preserves four original PTEs before the
+  existing compressed-PTE check can be preceded by an overwriting store.
+  The free-link failure records table PA and its first eight words.
+- Incorporated the relevant diagnostics from the pre-existing pending 0204
+  into 0207 with extra page-word evidence. **The original untracked 0204
+  file is unchanged and is not to be additionally applied/committed with
+  0207**, because the corresponding hunks are now included there.
+- Extended the existing native **pmap_test**, only on ANGELICA with a 4:1
+  page ratio: **32 fresh pmaps, 512 leaf tables, 4096 actual MMU subpage
+  writes**; replacement with a different physical page; checks all four PA,
+  VA and wire descriptors; permuted removal order; verifies surviving
+  mappings and free-node ownership/counts. Live mappings stay wired until
+  removal so unrelated opportunistic reclaim cannot create false failures.
+  These tests are not automatically run by a normal phone userland boot.
+- The changed full pmap.c **compiles to arm64 Mach-O successfully**, object
+  **651,528 bytes**. Commands/logs: `logs/pmap-0207-local/`. Generated patch
+  is **182 lines**, SHA-256
+  **b0040777c87f45d5d7cc3b1c9a9517012ce7034506fac51b696423f1dcdf5699**;
+  checked and applied to a separate copy of exact 0206, resulting source
+  matches the compiled candidate byte-for-byte. Full kernel/QEMU tests are
+  the next required checks; do not label this diagnostic candidate a fix.
+- Read-only search of the two mounted source dyld data subcaches found no
+  exact match for the bad free-link qword or unchanged page words 2..7:
+  `logs/pmap-0207-dylddata-patterns.json`. This does not prove input integrity.
+  An earlier whole 16-GiB image scan timed out at 120 seconds and produced
+  **no valid negative result**; do not count it as a completed scan.
+- Other pre-existing QEMU/tool and NOTES.md worktree edits remain intact.
+  Keep unlimited UDP **PID 5287 / 5140 / duration 0** running. A new phone
+  flash still requires explicit confirmation after a concrete image exists.
+
 ## Active handoff — 2026-12-05: screen identifies 0206 pmap free-list corruption
 
 - **Causal clarification / mixed-granule audit:** user raises a cascade from
