@@ -33,11 +33,37 @@
   unchanged video flags and exactly one ring entry per unbuffered character.
   This is a host renderer test, **not hardware validation**. Evidence and
   compiled objects: `/tmp/opencode/0206-native-console/`.
-- Next: commit only the console patch/test/docs (preserve existing unrelated
-  working changes, including untracked 0204), dispatch full kernel CI through
-  `gh` on grayfox842/nexredmi-xnul, then package with original graphics loader
+- Console patch/test/docs committed as **9d554500910a33f755fd5c18503a95d08dc821af**;
+  pushed only to **grayfox842/nexredmi-xnul / native-console-0206-20261205**.
+  Existing unrelated working changes, including untracked **0204**, remain
+  uncommitted and are absent from the CI tree. Negative-control renderer
+  probe correctly fails against the original unmodified console sources.
+- Full kernel **CI 47516720080** dispatched through `gh`. Background watcher
+  **PID 26890 / sh_2460de3930013Kyvric2AsCvld** waits for completion and then
+  downloads kernel/buildtree into `artifacts/2026-12-05/9d55450/` (workspace).
+  Await its notification; do not poll or duplicate the watch. `github-cli`
+  installed through pacman; credentials read through the existing askpass
+  helper in memory, not saved or printed.
+- Next: package the successful CI kernel with the original graphics loader
   and verify in QEMU with `angelicafb_text=1` and **without --fb-console**.
   Get explicit permission before any further `fastboot flash boot`.
+- Automatic continuation **PID 28601 / sh_24611aa400018WWRUFa33P0yrk** waits
+  on the existing CI watcher's pidfd (no polling). On success it runs
+  `/tmp/opencode/package-0206-phone.py`, then
+  `/tmp/opencode/run-0206-native-console.py`. Do not duplicate these stages.
+  Packaging verifies CI hashes, unchanged pmap/MSDC/AppleCLCD/USB-ring source,
+  all ten payload segments and the byte-identical working graphics loader.
+  QEMU runs eight CPUs for 180 s, GTK, snapshot eMMC, 1-ns deferred DMA and
+  existing QEMU-only timeout overrides. Host-only instrumentation records
+  pixel alpha and decodes native 8x16 text; guest code is not patched.
+- Preflight verified the QEMU builder emits **v_display=1** and the exact
+  562-byte diagnostic cmdline, and rechecked the graphics-control rollback
+  image SHA-256. Native console visibility on the real phone remains pending.
+- Prior graphics-recovery UDP reader **20117** finished its configured
+  1200-second collection window normally (automatic notification received).
+  Its inspected log is **60,153 bytes / 908 lines**, no observed panic in
+  that captured portion. Start a fresh UDP reader before any future reboot;
+  leave NetworkManager profiles alone.
 
 ## Active handoff — 2026-12-05: user reports phone FB regression; recovery image ready
 
