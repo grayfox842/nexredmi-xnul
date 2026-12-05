@@ -1,5 +1,37 @@
 # xnuL — working notes (angelica)
 
+## Active handoff — 2026-12-05: unlimited physical-phone UDP capture active
+
+- User explicitly requested restarting log capture **without any time limit**
+  before explaining current activity. **Done.** Previous receiver **32754**
+  was identified by its exact script/log argv and port ownership, then stopped
+  with SIGTERM. Its notification is expected. Previous log preserved at
+  **5,661,597 bytes**; no reboot, flash or NetworkManager action.
+- Updated workspace helper `tmp/opencode/udplog.py`: duration **0 = unlimited**,
+  negative durations rejected, finite deadlines use monotonic time. Default
+  finite behavior remains 90 seconds. Active receiver **PID 5287**, argv
+  `python3 -u .../tmp/opencode/udplog.py .../native-console-unlimited-20261205.out 0`.
+  Started with `subprocess.Popen(start_new_session=True)` so it has no shell
+  tool/background-job timeout. Verified its exact argv, its own session ID,
+  UDP **5140** ownership and receipt of **239,268 bytes** in the fresh log.
+- **Current log:**
+  `logs/udplog-0206-9d55450-native-console-unlimited-20261205.out`.
+  Receiver metadata/output:
+  `logs/udplog-0206-9d55450-native-console-unlimited-receiver.{json,log}`.
+  Metadata records duration_seconds=null, previous log and the receiver PID.
+  Keep this capture running; do not restore the 1200-second limit.
+- Latest physical-phone evidence: MSDC requests are changing ownership among
+  processes and progressing through cmd-irq/data-dma/dma-stop. **SpringBoard
+  PID 26 and backboardd PID 56** both appear in fresh storage operations;
+  mediaserverd PID 28 also performs IO. Recent watchdog windows report
+  **356/441 kbs**, and heartbeat reached **40**. pmap_expand diagnostics
+  continue across multiple address spaces. No panic found in old+new captured
+  data. These show active storage/page-table work, **not a completed GUI or
+  the exact userspace function currently delaying backboardd**.
+- The earlier 480-second marker observer completed normally and saw no panic.
+  Its marker was absent and its fixed visibility=false field is obsolete:
+  the user already directly confirmed physical on-screen kprintf on 0206.
+
 ## Active handoff — 2026-12-05: phone 0206 reached SpringBoard startup
 
 - User asks the current stage. Re-read the **physical Redmi 9C 0206 USB
