@@ -1,5 +1,44 @@
 # xnuL — working notes (angelica)
 
+## Active handoff — 2026-12-05: measured GTK/BQL boot slowdown
+
+- User requested the actual cause of the slow r3 boot. Installed **perf
+  7.3.5-2 / libpfm 4.14.1-1 through pacman**, then measured the running QEMU
+  without restarting it, changing the guest/FB driver or disabling kprintf.
+  Original backing disk and phone were untouched.
+- Eight-second CPU-clock profile: **2,844 samples, zero lost**, with **44.97%
+  of total sampled QEMU CPU time in Pixman on the main thread**. Evidence in
+  r3: `perf-slowboot-03.data`, `perf-slowboot-03-{flat,calls,by-library}.txt`.
+  CPU share alone was insufficient to establish the boot delay; direct wait
+  tracing below resolves that earlier uncertainty.
+- **7.985562 seconds / 551,859 events**, no lost-event messages: GTK completed
+  **473 measured draws taking 6.530940 seconds** total, median **13.212827 ms**,
+  p99 **21.930503 ms**. All **474 draw entries** occurred with an observed BQL
+  acquisition still held. Each vCPU spent **6.514865–6.823674 seconds waiting
+  to acquire BQL**, of which **5.536834–5.777694 seconds overlapped GTK drawing**.
+  Source confirms `util/main-loop.c` reacquires BQL before GLib dispatch;
+  `ui/gtk.c:gd_draw_event` performs Cairo software scaling/painting there.
+- Actual MSDC callbacks were fast in this trace: **136 DMA requests**, median
+  start-to-callback **0.038678 ms**, p99 **0.200601 ms**; callback execution
+  median **0.006041 ms**, maximum **0.021001 ms**. Low observed throughput is
+  not evidence that the backing storage itself only sustains a few KiB/s.
+  The demonstrated major bottleneck is long GTK rendering under the global
+  QEMU lock, preventing guest progress despite spare host cores.
+- Artifacts in r3: `perf-waits-02.data`,
+  `perf-waits-02-{events.txt,analysis.json,record.log}` and
+  **`slowboot-diagnosis.json`**. Uprobes add overhead, so these describe the
+  instrumented interval; no display A/B test or speedup factor is claimed.
+  All diagnostic probes (including leftover return probes from a failed
+  initial setup) were removed and the temporary tracefs mount unmounted.
+- Latest inspected capture **130 / 1331.701 host seconds**: **2,034,340 console
+  bytes**, zero loss, eight 4-KiB-table CPUs and no observed panic. **Early
+  boot completed** at guest local timestamp **1969-12-31 16:14:58.948057**.
+  Read-only `processes-slowboot-01.json` decoded **62 processes** in **0.879 s**
+  paused and confirms **SpringBoard PID 26** exists. Exec output is interleaved
+  with pmap spam; the automatic `springboard_exec=false` misses that evidence.
+  No Hello frame established. A remedy should address host GTK/BQL rendering
+  while preserving guest framebuffer output and the user's visible kprintf.
+
 ## Active handoff — 2026-12-05: r3 framebuffer verified, UMD init completed
 
 - Current QEMU-only run: `logs/qemu-0205-native-8cpu-r3-fb-console-1ns/`
