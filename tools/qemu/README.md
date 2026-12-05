@@ -65,6 +65,49 @@ or SIGTERM to the runner requests a final capture before closing its guest.
 `snapshot.py RUN_DIR KERNEL NEW_CHECKPOINT --quit` also saves then closes one
 guest explicitly, before opening a replacement window.
 
+### Read-only process snapshots
+
+`process-snapshot.py` briefly pauses a running native guest and follows its
+actual kernel and user page tables through QMP physical reads. It saves the
+process list, selected threads' saved registers and backtraces, open vnode
+name chains, and current kernel CPU stacks. It never writes guest memory.
+The guest resumes in a `finally` block if it was running at attachment.
+Only DRAM reads and this port's 39-bit VA / 4-KiB TG0/TG1 geometry are allowed.
+Existing output files and a kernel hash differing from `build-manifest.json`
+are rejected. A missing/nonresident user page ends that stack walk; the tool
+does not fault pages in or establish that a process is hung from one sample.
+
+```sh
+python3 tools/qemu/process-snapshot.py RUN_DIR NEW_PROCESS_SNAPSHOT.json \
+    --kernel MATCHING_MACHO --offsets MATCHING_OFFSETS.json \
+    --names backboardd,SpringBoard,logd,logd_helper,containermanagerd,launchd
+```
+
+Compile `process-offsets.c` separately to assembly using the matching
+kernel build's BSD flags with `-DOFFSETS_BSD=1`, and its OSFMK flags without
+that define. Replace the saved compiler invocation's `-c`, source and output
+with `-S`, this source and a new `.s` file respectively. Do not combine BSD
+and OSFMK header flags. The helper is never linked into the guest kernel.
+Merge the two assembly files' constants into the offsets JSON, for example:
+
+```python
+import json, re
+from pathlib import Path
+offsets = {}
+for filename in ("bsd-offsets.s", "osfmk-offsets.s"):
+    offsets.update({name: int(value, 0) for name, value in re.findall(
+        r"(?m)^_off_(\w+):[^\n]*\n\s*\.quad\s+(0x[0-9a-f]+|\d+)",
+        Path(filename).read_text())})
+Path("offsets.json").write_text(json.dumps(offsets, indent=2) + "\n")
+```
+
+XNU's `queue_iterate` uses element-base links for task threads; subtracting
+the link-field offset produces an incorrect reader. Vnode parent chains do
+not cross mount points, so `vnode_path` is a name chain, not necessarily a
+complete filesystem path. Snapshot bounds are recorded in the output.
+Run `python3 tools/qemu/test-process-snapshot.py` to check the reader's actual
+page-walk, block-leaf, DRAM-bound and stack-termination helpers.
+
 `test-mmu.py` builds a standalone AArch64 EL1 guest with clang/lld, separate
 from XNU. It executes independent 4-KiB walks within a 16-KiB group, high-half
 TTBR1, break-before-make, RO/PXN/invalid-PTE faults, ASID switching, PSCI

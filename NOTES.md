@@ -1,6 +1,71 @@
 # xnuL — working notes (angelica)
 
-## Active handoff — 2026-12-05: r4 first-throw evidence and opt-in MSDC writes
+## Active handoff — 2026-12-05: completed 0205 r1, extended r2 diagnostics
+
+- 0205 r1 finished **900.292 host seconds**, **89 captures**, **14,466,120
+  console bytes**, **zero loss**, all eight CPUs using 4-KiB TG0/TG1. HFS,
+  launchd and SpringBoard exec observed; no observed kernel panic or surface
+  creation/swap. Last printed guest timestamp **1969-12-31 16:14:40.145358**
+  (guest timezone moved back eight hours). Source eMMC size/mtime/inode
+  unchanged. Evidence `logs/qemu-0205-native-8cpu-r1-msdcwrite/`.
+- r4/r1 comparison saved as `comparable-milestones.json` in r1. r4 first
+  HFS node-1 error near printed **00:12:28.620113**; nil-path exception near
+  **00:13:55.130518**. r1 has neither, but **this does not prove the nil path
+  fixed**: symbolication of r1's final main-thread sample at printed local
+  **16:14:01.166417** shows `getdirentries64 -> readdir -> CFBundle` directory
+  scanning inside `IOHIDPlugInLoadBundles/IOHIDLoadBundles`, before the old
+  window-server failure. Several preceding samples waited on logd firehose
+  registration. `backboardd-last-sample-symbols.json` records exact 20H392
+  addresses and symbols. Missing GPU is not established as the first blocker.
+- **Active r2**: `logs/qemu-0205-native-8cpu-r2-msdcwrite-long/`, identical
+  verified CI 13946b6 kernel/payload/QEMU hashes, eight CPUs, multi TCG, GTK,
+  **1800-second limit**, captures every 10 seconds, panic stop, snapshot eMMC.
+  Started with `/tmp/opencode/run-0205-r2.py`; await its completion notification.
+  No phone commands, guest code patches or framebuffer-driver changes.
+- On-demand read-only process/thread inspection now works via a paused QMP
+  physical-memory/page-table walk. Reusable sources are now
+  `tools/qemu/process-{snapshot.py,offsets.c}`. Matching offsets, separate
+  BSD/OSFMK compiler commands, assembly and logs are in
+  `logs/qemu-0205-process-offsets/` (workspace-relative). BSD compile had no
+  diagnostics; OSFMK completed with existing include/reserved-name warnings.
+  Snapshots `processes-01` through `processes-07.json` are in r2.
+  **01/02 have an identified reader error** (incorrect queue-link
+  interpretation), not guest corruption; **03 corrected** and shows launchd
+  waiting for early-boot seputil. XNU `queue_iterate` stores element bases;
+  do not subtract `offsetof(thread, task_threads)` from those links. Snapshot
+  03 took 0.215 seconds paused and decoded three launchd threads successfully.
+  07 decoded **92 processes**, containermanagerd, SpringBoard and launchd
+  threads with no per-process error in **0.969 seconds** paused; those first
+  two services were still in dyld. Vnode parent chains omit mount points.
+  New helper rejects physical reads outside DRAM, incompatible translation
+  geometry, mismatched kernel hashes and reused output files. **15 helper
+  checks passed**, along with actual reused-output/wrong-kernel failures,
+  Python compilation and diff whitespace checks.
+- Saved r2's early `overlay-midboot/emmc-overlay.qcow2` after pausing/flushing
+  its block backend. `snapshot.json` records the explicit backing graph and
+  SHA-256; original backing metadata unchanged. Read-only HFS catalog scan
+  traversed **19,502 leaf nodes / 321,356 files and folders** successfully;
+  writeCount=**37**, attributes tree still depth/root/records=0. This is an
+  early unclean disk checkpoint, not final filesystem state. Helper
+  `/tmp/opencode/inspect-0205-hfs.py`; report `hfs-catalog-analysis.json`.
+- Armed a **QEMU TCG hardware breakpoint** after BaseBoard's call to
+  `container_system_path_for_identifier`: unslid **0x18dd9e9d4**, actual r2
+  slide **0x39dc4000**, runtime **0x1c7b629d4**. QEMU 11.1.3's TCG source
+  confirms this uses `cpu_breakpoint_insert(..., BP_GDB)` without writing
+  guest instruction bytes. Background GDB script
+  `/tmp/opencode/0205-container-catch.gdb` writes `container-lookup-return.json`
+  if reached and then removes the breakpoint/detaches. Log
+  `container-catch-gdb.log`; await completion, do not start another debugger.
+  It coordinates routine QMP SIGINT stops with inotify result-file close
+  events, preserving periodic paused captures. Do not issue unnecessary
+  additional manual stops while it is armed. No return/error captured yet.
+- Continue r2 and inspect live logd/containermanagerd/backboardd after they
+  exec. Preserve a later eMMC overlay for attributes/container-directory
+  inspection, then compare actual initialization phases before attributing
+  disappearance of r4's exception to writable root. 0204 remains untracked
+  and separate. Do not flash the phone.
+
+## Previous handoff — 2026-12-05: r4 first-throw evidence and opt-in MSDC writes
 
 - Completed QEMU implementation committed as **87a7328**. Unfinished 0204
   PTE diagnostics remain untracked and were not included. All work remains
