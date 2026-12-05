@@ -1,0 +1,11 @@
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -14485,7 +14485,7 @@
+ 					const vm_offset_t offset = sub * ARM_PGBYTES;
+ 					volatile uint64_t *word = (volatile uint64_t *)phystokv(pa + offset);
+ 					*word = 0;
+-					if (pmap_test_write(pmap, va + offset, false) || *word != 0xdec0de) {
++					if (!pmap_test_write(pmap, va + offset, false) || *word != 0xdec0de) {
+ 						panic("mixed pmap test: wrong physical subpage slot=%u sub=%u", slot, sub);
+ 					}
+ 				}

@@ -1,5 +1,68 @@
 # xnuL — working notes (angelica)
 
+## Active handoff — 2026-12-05: native POST found a test bug; 0208 corrects it
+
+- Physical **0207 / b004ff7 / CI 47524139556** selected and entered
+  `pmap_test`: log has `TOC#25 name: xnu.pmap_test expected: 1 config: 0`
+  and `Starting pmap_tests`. The phone then panicked with
+  **`mixed pmap test: wrong physical subpage slot=0 sub=0 @pmap.c:14489`**.
+  This is a failure in the newly added test, **not an established recurrence
+  or explanation of the original 0206 free-list corruption**.
+- Found a concrete inverted test condition: exact CI `pmap_test_access()`
+  returns `(took_fault == should_fault)` at line 14085, so its wrapper
+  `pmap_test_write()` returns **true on success**. The new 0207 test at
+  line 14488 incorrectly panics when that return is true. Corrected only
+  that call's condition to **`!pmap_test_write(...)`**, keeping the separate
+  physical-word comparison intact. No allocator/PTE checks are weakened.
+- Added **0208-angelica-pmap-test-access-success.patch**, SHA-256
+  **b9d27a918aa9c60100a70a62f56d02cf3acefe9d9dbb215f22e92c607cd46c5c**.
+  Applied to an isolated copy of the actual 0207 source; verified the sole
+  change is one boolean inversion. Full `pmap.c` cross-compiles successfully
+  to an arm64 Mach-O object, **652,792 bytes**. Commands/results:
+  `logs/pmap-0208-local/`; isolated source `/tmp/opencode/pmap-0208-native-test/`.
+  Full CI and a corrected physical test remain pending; no fix for the
+  original corruption is claimed.
+- Observer **27339 / sh_246835b6a0018Fg7SN1UtSvaPZ** finished normally on
+  captured panic evidence. Its 0.029-second runtime is **not** device boot or
+  test duration: it read already buffered boot bytes. The missing contiguous
+  mixed-start marker is not evidence that the mixed routine never ran;
+  the panic identifies that routine. Original and full post-flash snapshots
+  each retain **40,113 bytes**, SHA-256
+  **d7d05cf61116b28625609b880f45107868d722e588a14d6a267122fcce5cdf34**.
+  Full snapshot: `logs/udplog-0207-b004ff7-native-pmap-post-full-20261205.out`;
+  analysis in the flashed artifact folder's `first-native-test-analysis.json`.
+- Keep unlimited receiver **5287 / UDP 5140 / duration 0** running. No QEMU,
+  follow-up flash/reboot or other partition write. Use **angelica-dev**;
+  preserve pre-existing worktree edits and untracked 0204.
+
+## Active handoff — 2026-12-05: physical 0207 POST image flashed and rebooted
+
+- User explicitly authorized this prepared image: **«делай»**. Reverified
+  one fastboot device, product **angelica**, image SHA-256 and size, boot
+  partition/download limits, and the existing unlimited UDP receiver.
+- **`fastboot flash boot` succeeded**, sending **0.369 s**, writing
+  **0.225 s**, total **0.603 s**. **`fastboot reboot` succeeded**, total
+  **0.050 s**; flash completed **14:01:02 UTC**. Only `boot` was written.
+  Image: `phone-0207-pmap-audit/pmap-post/` under the b004ff7 artifact folder,
+  `xnul-boot-0207-b004ff7-pmap-post.img`, **16,764,928 bytes**, SHA-256
+  **ec2304c506ca78e1b23b02d1d95cece24efab54b7e63f7cec2d3e17b4d7a5a3b**.
+  `flash-result.json` and `package-manifest.json` read back: flashed=true,
+  rebooted=true in the result. Text log:
+  `logs/flash-0207-b004ff7-native-pmap-post-20261205.log`.
+- Kept unlimited receiver **PID 5287 / UDP 5140 / duration 0** unchanged.
+  The new boot starts at byte offset **1,888,621** of its append-only 0206
+  named log; the observer copies only new bytes into
+  `logs/udplog-0207-b004ff7-native-pmap-post-20261205.out`.
+- Started an **event-driven inotify** native POST observer, **PID 27339**,
+  shell **sh_246835b6a0018Fg7SN1UtSvaPZ**; 480-second observation window,
+  no limit added to the receiver. Helper:
+  `/tmp/opencode/observe-0207-native-post.py`. Result will be
+  `logs/udplog-0207-b004ff7-native-pmap-post-observation.json`.
+  Native test execution/pass/failure and boot progress are **not yet
+  established**. Await its notification, inspect the new-boot evidence,
+  and preserve any subsequent panic tail from the unlimited source log.
+  No QEMU, NetworkManager changes, additional flash or other partition write.
+
 ## Active handoff — 2026-12-05: physical-only 0207 images ready, native POST selected
 
 - User explicitly reiterates **no QEMU**. Do not launch it. This supersedes
