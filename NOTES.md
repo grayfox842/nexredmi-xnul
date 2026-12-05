@@ -56,21 +56,38 @@
   CI branch **qemu-0205-rw-20261205** on grayfox842/nexredmi-xnul. The remote
   angelica/default branches were not changed. Explicitly dispatched **xnu CI
   47503064575**, DEVELOPMENT / ANGELICA / macOS source 13.5, keep_going=false.
-  Full kernel build is pending; 0204 is absent from that commit. Background
-  `gh run watch` reports completion; log `logs/ci-0205-47503064575-watch.log`.
+  **Full kernel build succeeded 2026-12-05 09:22:23 UTC.** Downloaded both
+  matching kernel and buildtree to `artifacts/2026-12-05/13946b6/` relative to
+  the workspace root. Kernel SHA-256 is
+  `714d3a1c5b00ffa6b28949e02e8a6b915135e01486d70e6d5c82644485606d45`,
+  matching CI's SHA256SUMS. Saved full job log as `ci-build-job.log` there;
+  `gh api .../actions/jobs/145621198210/logs --allow-escape-sequences=true`
+  works around gh's refusal to emit the log's ANSI sequences. Full CI has
+  warnings; the earlier zero-diagnostic result refers to the local compile.
+- Verified sources directly inside the downloaded CI buildtree:
+  **pmap.c, pmap_data.c and pmap_data.h are byte-identical to actual 0203**;
+  MSDC matches the separately tested 0205 source byte-for-byte. 0204 is absent.
+  Report `artifacts/2026-12-05/13946b6/verification.json`.
+- Built **payload-0205-13946b6-msdcwrite.bin**, 16,654,800 bytes, using this
+  genuine CI kernel and the ADT extracted unchanged from the 0203 payload.
+  All ten payload segments match the CI Mach-O bytes. Payload SHA-256
+  `dad7bd0064ff11004498871743f4a5a7be84d5adb91170808c2fc33c83d06aeb`.
+  `payload-manifest.json` records hashes, preserved ADT, segment layout and
+  exact boot arguments: same r4/r5 QEMU overrides plus `angelicamsdcwrite=1`,
+  544 bytes within the 607-byte usable field. No phone boot image created.
 - **Active independent comparison**:
   `logs/qemu-0203-native-8cpu-r5-exact-icount3/`, eight CPUs, native exact timer,
   single-threaded TCG + icount=3, normal 0203 read-only kernel, GTK, 900 seconds,
   10-second checkpoints and panic stop. Same boot args and snapshot backing as
   r4; no guest code patches. It is the only visible QEMU window. Await its
   completion notification; preserve/close it before any replacement window.
-- Next after CI: use gh to download run 47503064575's matching kernel and
-  buildtree artifacts into a new persistent 0205 directory. Build a genuine
-  payload with the existing ADT/loader and that kernel, then boot it with
-  eight CPUs and `angelicamsdcwrite=1` against snapshot eMMC. Check whether
+- Next after r5's completion notification: preserve its final results, then
+  boot the prepared 0205 payload with eight CPUs, multi TCG, native GTK,
+  exact timer and `angelicamsdcwrite=1` against snapshot eMMC, comparing r4.
+  Use a new log directory, 10-second captures and panic stop. Check whether
   system-container lookup and HFS node-1 errors change, then diagnose the
-  next actual failure. No claim yet that writable-root support fixes the nil
-  container path or reaches Hello. Do not flash this experimental image.
+  next actual failure. No 0205 boot result yet; writable-root support is not
+  yet shown to fix the nil container path or reach Hello. Do not flash it.
 
 ## Active handoff — 2026-12-05: exact native timer and r4 comparison
 
