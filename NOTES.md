@@ -1,5 +1,31 @@
 # xnuL — working notes (angelica)
 
+## Active handoff — 2026-12-05: user reports phone FB regression; recovery image ready
+
+- User reports the newly flashed phone framebuffer is broken. The phone
+  package added **boot video v_display=0 in xnuL**; the kernel/FB-driver bytes
+  themselves are unchanged. Do not claim the mode change is proven to be the
+  sole cause without observing the recovery, but it is an introduced change
+  that must be removed for the hardware comparison. Do not carry the QEMU
+  text-console mode onto the phone again without hardware validation.
+- Existing **graphics-control image is ready**, in the same phone artifact
+  folder: `xnul-boot-0205-13946b6-graphics-control.img`, **16,764,928 bytes**,
+  SHA-256 **c28171dbb34d166478f731fa954f4f4f9c4a8aa2369bacc4b2223ac911cfbd21**.
+  Its compressed xnuL loader matches the previously used physical 0203 boot
+  image **byte-for-byte** (SHA-256
+  `0c9339c66d9d6c64b8a5efa536524ece1f519b6f64dcb7aea998e9adeb7f4adc`).
+  Graphics-control and flashed text-mode images contain **identical payloads**:
+  same 0205 kernel, ADT and phone args, including visible-console permission
+  `angelicafb_noconsole=0` and bounded MSDC writes. No kernel rebuild needed.
+- **Not flashed yet:** `fastboot devices` currently reports **zero devices**.
+  Phone needs to be put into fastboot before the loader-mode recovery can be
+  written to `boot`. Keep current logs; no automatic second flash attempted.
+- Phone continues booting despite the reported display problem: **1,417,196
+  bytes** received, `DONE UMD_INIT`, **Early boot complete at local guest
+  1969-12-31 16:03:17.294329**, latest timestamp **16:03:38.434202**, no observed
+  panic at this read. Event-driven panic observer and UDP receiver remain
+  active. User forbids NM/profile setup; read the existing log only.
+
 ## Active handoff — 2026-12-05: real phone booted with the exact QEMU 0205 kernel
 
 - User explicitly requested packing the currently running QEMU kernel into
