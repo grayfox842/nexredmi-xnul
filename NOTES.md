@@ -1,5 +1,52 @@
 # xnuL — working notes (angelica)
 
+## Active handoff — 2026-12-05: physical-only 0207 images ready, native POST selected
+
+- User explicitly reiterates **no QEMU**. Do not launch it. This supersedes
+  earlier suggestions to execute the 0207 regression in an emulator.
+  Continue on the physical Redmi 9C; no new kernel build is needed to
+  request its existing native `pmap_test`.
+- Read the actual CI Mach-O symbol/data tables: **22 kernel POST tests**,
+  followed by six BSD tests; `xnu.pmap_test` is BSD index **2**, native test
+  number **25**, function **0xfffffff00742fc00**. Existing boot arguments
+  **kernPOST=1 kernPOST_config=25** select it. Verified unchanged CI sources
+  `startup.c`, `kernel_tests.c`, `bsd_tests.c` and `bsd_init.c`: kernel tests
+  are listed first and BSD POST runs before `load_init_program()`.
+  Selection evidence: artifact folder's `native-post-selection.json`.
+- Packaged and read back two **eight-CPU**, **4-KiB hardware /
+  16-KiB VM** images under
+  `artifacts/2026-12-05/b004ff7/phone-0207-pmap-audit/`:
+  - `normal/xnul-boot-0207-b004ff7-normal.img`, **16,764,928 bytes**,
+    SHA-256 **205386d376a3b1976cd187460086c83feea5ffb4313868f3f5ee141fc1944257**.
+  - `pmap-post/xnul-boot-0207-b004ff7-pmap-post.img`, same size,
+    SHA-256 **ec2304c506ca78e1b23b02d1d95cece24efab54b7e63f7cec2d3e17b4d7a5a3b**.
+    This is the candidate for the next physical regression run.
+- Both compressed loaders are byte-identical to phone-verified 0206
+  (**v_display=1**). All ten payload segments match genuine CI kernel
+  bytes, boot-v2 unpack round trips pass, stock DTB and ADT are unchanged.
+  The two payloads differ only in command-line storage. Preserve
+  **angelicafb_text=1**, **angelicafb_noconsole=0**, **-enable_kprintf_spam**
+  and **angelicamsdcwrite=1**; no emulator timeout overrides were added.
+  Of 13 selected CI source files, only `pmap.c` differs from 0206, and it
+  matches the locally compiled 0207 candidate. Packaging helper:
+  `/tmp/opencode/package-0207-phone.py`; reports beside the images.
+- Read-only preflight: device is in fastboot, product **angelica**, boot
+  partition **67,108,864 bytes**, download limit **134,217,728 bytes**;
+  both image hashes and sizes reverified. **Nothing flashed/rebooted**.
+  Project AGENTS.md requires confirmation for each destructive operation;
+  obtain confirmation for this concrete new image before `fastboot flash
+  boot`, then reboot. Preserve all other partitions and existing backups.
+- Unlimited UDP **5287 / 5140 / duration 0** is still alive and bound.
+  Existing append-only log is **1,888,621 bytes** before any 0207 flash.
+  Keep this receiver; record the exact start offset for the next boot rather
+  than mixing old 0206 panic evidence with the new test. Expected native
+  markers: `TOC#25 name: xnu.pmap_test`, `ANGELICA mixed pmap: start`,
+  `ANGELICA mixed pmap: PASS rounds=32 tables=512 subpage_writes=4096`.
+  Also inspect test failures and panics: generic `bsd_do_post` success alone
+  is insufficient, since `xnupost_run_tests()` returns success regardless
+  of individual recorded test results. Physical execution remains pending;
+  no stability/root-cause fix is claimed.
+
 ## Active handoff — 2026-12-05: 0207 CI passed; consolidate development branches
 
 - Verified **CI 47524139556** completed successfully at **13:24:51 UTC**
