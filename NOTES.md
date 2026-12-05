@@ -1,5 +1,24 @@
 # xnuL — working notes (angelica)
 
+## Active handoff — 2026-12-05: phone 0206 reached SpringBoard startup
+
+- User asks the current stage. Re-read the **physical Redmi 9C 0206 USB
+  log**, `logs/udplog-0206-9d55450-native-console-20261205.out`.
+- HFS mounted (line 312); **DONE UMD_INIT** (line 7231); **Early boot
+  complete** at guest local **1969-12-31 16:03:13.688879** (line 13692).
+  Launchd reports **SpringBoard PID 26** spawned and service state running
+  near **16:04:14.580181** (interleaved SMP lines around 21211–21230).
+  **backboardd PID 56** was spawned through xpcproxy around **16:03:44.993522**
+  (line 17220); this alone does not establish completed backboardd init.
+- Inspected snapshot: **3,372,986 bytes / 46,193 lines**, latest intact
+  timestamp **1969-12-31 16:04:14.581564**, alive heartbeat reached **25**.
+  No observed kernel panic, compressed-PTE panic or over-unwire in that
+  captured portion. UDP 5140 receiver remains bound. Some service lines are
+  split by kernel output, so do not infer stalled progress from timestamps.
+- User already confirmed physical on-screen kprintf. **Hello/first GUI frame
+  is still unconfirmed**; present status is system-service/shell startup,
+  not successful completion of graphical iOS boot. No new flash or code edit.
+
 ## Active handoff — 2026-12-05: physical Redmi 9C kprintf confirmed working
 
 - **User confirms on-screen kprintf spam appeared on the real Redmi 9C:**
