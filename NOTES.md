@@ -1,5 +1,36 @@
 # xnuL — working notes (angelica)
 
+## Active handoff — 2026-12-05: r3 framebuffer verified, UMD init completed
+
+- Current QEMU-only run: `logs/qemu-0205-native-8cpu-r3-fb-console-1ns/`
+  (workspace-relative), PID 32435 at inspection. Verified run configuration:
+  eight CPUs, multi TCG, GTK, `--fb-console`, `angelicafb_noconsole=0`,
+  `-enable_kprintf_spam`, deferred MSDC DMA delay **1 ns**, snapshot eMMC,
+  and **no guest code patches**. Do not restart just to check progress.
+- Opened `checkpoints/0048/fb.png`: actual framebuffer visibly contains
+  kprintf/pmap/MSDC text. The automatic `framebuffer_status=blank_screen`
+  classification is wrong for this image; do not report a blank display.
+- Capture **65**, at **665.121 host seconds**, recorded **666,359 console
+  bytes**, zero loss, all eight CPUs using 4-KiB tables, HFS and launchd
+  observed, no observed kernel panic. Early boot completion/SpringBoard exec
+  were not yet observed at this checkpoint; no Hello frame established.
+- Live console subsequently inspected at the same milestone contains
+  `DONE UMD_INIT` and usermanagerd **exit 0**. It created mobile UID 501,
+  reported `diskSaveUserSessions Success`, and registered kernel personas.
+  Foreground/commpage and notification-registration errors were also logged;
+  exit 0 does not establish that every initialization operation succeeded.
+  `dirs_cleaner` and `xpcroleaccountd` exec followed. Continue through early
+  boot and inspect actual backboardd initialization before claiming a fix.
+- Slow-boot measurements at **579.09 host seconds**: QEMU consumed **662.76
+  CPU seconds** (114.4% of one host core), main thread **459.11 CPU seconds**,
+  versus about **201.63 CPU seconds** across eight vCPU threads. Host has
+  eight available CPUs, load average then 2.58. 7,234/8,048 console lines
+  were pmap_expand diagnostics. MSDC watchdog windows reported **3–208 KiB/s**
+  and command diagnostics still show 512-byte CMD17 transfers. These are
+  observations, not a sampled attribution of main-thread CPU time to GTK,
+  storage or framebuffer logging. `perf` is unavailable; no profile obtained.
+  No performance change or framebuffer-driver edit made in this inspection.
+
 ## Active handoff — 2026-12-05: completed 0205 r1, extended r2 diagnostics
 
 - 0205 r1 finished **900.292 host seconds**, **89 captures**, **14,466,120
