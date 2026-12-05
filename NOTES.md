@@ -2,6 +2,18 @@
 
 ## Active handoff — 2026-12-05: screen identifies 0206 pmap free-list corruption
 
+- **User transcription clarification:** the latest manually deduplicated
+  message is the authoritative transcription of the **same 0206 panic**,
+  not a second crash or a changed pointer. Primary screen evidence is now
+  `logs/panic-0206-user-screen-final-20261205.txt`; the original doubled
+  transcription is retained separately. Its identifying free-head value
+  remains **0x1ac16c022a0a481c**, matching the prior limited normalization.
+  Preserve the other fields literally as supplied rather than silently
+  repairing address lengths/prefixes or the printed source line. The text
+  includes `refcnt=-1`; this merits investigation but does not by itself
+  establish use-after-free. No register or backtrace block was supplied.
+  The two panic-string renderings describe one event. This clarification
+  does not establish a causal link to the adjacent shared-cache overflow.
 - User supplied the physical panic-screen transcription, with duplicated
   characters. This **resolves the missing panic reason** in the previous
   handoff: `pmap_tt_allocate: tt_entry_free=0x1ac16c022a0a481c is not
