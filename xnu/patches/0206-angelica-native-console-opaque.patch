@@ -1,0 +1,57 @@
+--- a/pexpert/arm/pe_init.c
++++ b/pexpert/arm/pe_init.c
+@@ -512,7 +512,19 @@ PE_create_console(void)
+ 	 */
+ 	check_for_panic_log();
+ 
+-	if (PE_state.video.v_display) {
++	int graphics_mode = PE_state.video.v_display != 0;
++#if defined(ARM64_BOARD_CONFIG_ANGELICA)
++	/* Select the native console without changing the bootloader video state. */
++	int text_console = 0;
++	if (PE_parse_boot_argn("angelicafb_text", &text_console, sizeof(text_console)) &&
++	    text_console != 0) {
++		graphics_mode = 0;
++		kprintf("ANGELICA console: native text requested, boot v_display=%lu\n",
++		    PE_state.video.v_display);
++	}
++#endif
++
++	if (graphics_mode) {
+ 		PE_initialize_console(&PE_state.video, kPEGraphicsMode);
+ 	} else {
+ 		PE_initialize_console(&PE_state.video, kPETextMode);
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -1723,7 +1723,12 @@ vc_reverse_cursor(unsigned int xx, unsigned int yy)
+ 			break;
+ 		case 32:
+ 			for (col = 0; col < 8; col++) {
++#if defined(ARM64_BOARD_CONFIG_ANGELICA)
++				/* Invert RGB only; the LK overlay consumes pixel alpha. */
++				where[col] ^= 0x00ffffffu;
++#else
+ 				where[col] = ~where[col];
++#endif
+ 			}
+ 			break;
+ 		}
+@@ -1804,9 +1809,16 @@ vc_update_color(int color, boolean_t fore)
+ 	if (!vinfo.v_depth) {
+ 		return;
+ 	}
++	uint32_t pixel = vc_colors[color][vc_color_index_table[vinfo.v_depth]];
++#if defined(ARM64_BOARD_CONFIG_ANGELICA)
++	/* LK scans A8R8G8B8 with alpha blending; native XNU colors are X8RGB. */
++	if (vinfo.v_depth == 32) {
++		pixel |= 0xff000000u;
++	}
++#endif
+ 	if (fore) {
+-		vc_color_fore = vc_colors[color][vc_color_index_table[vinfo.v_depth]];
++		vc_color_fore = pixel;
+ 	} else {
+-		vc_color_back = vc_colors[color][vc_color_index_table[vinfo.v_depth]];
++		vc_color_back = pixel;
+ 	}
+ }

@@ -1,5 +1,44 @@
 # xnuL — working notes (angelica)
 
+## Active handoff — 2026-12-05: native phone kprintf console repair prepared
+
+- User confirms the graphics-control recovery restored the physical FB, but
+  kprintf spam is still absent on-screen. Keep the working xnuL loader's
+  **v_display=1 / FB_CONSOLE=0**. No new phone flash or NetworkManager action.
+- Inspected actual CI 13946b6 console sources: they match the available 0203
+  buildtree byte-for-byte. kprintf falls back to `console_write_unbuffered`,
+  which still appends every character to the USB/persistent ring. With the
+  graphics boot mode, native console acquisition disables text painting.
+  Removing 0184 would restore a separate serial framebuffer backend and
+  change this logging path; the new fix keeps the native console instead.
+- Added **0206-angelica-native-console-opaque.patch**: explicit boot argument
+  **angelicafb_text=1** selects native text mode in `PE_create_console`
+  without changing the bootloader video structure. ANGELICA 32-bit text
+  colors get alpha 255, and cursor inversion changes RGB only. AppleCLCD,
+  USB, VM/pmap, MSDC, timers, CPU count and loader sources remain untouched.
+- Source evidence for the alpha hypothesis: native XNU colors are X8RGB
+  (zero alpha); the local MT6765 LK source configures its framebuffer layer
+  as RGBA/BGRA8888 with alpha blending enabled. This explains a plausible
+  QEMU-versus-phone difference but is **not yet verified from live phone
+  display registers or a phone boot with 0206**.
+- Both complete modified translation units cross-compiled for A53 using
+  the actual 0205 CI commands and generated headers. Initial video compile
+  lacked the adjacent `iso_font.c` include directory; adding the original
+  source directory fixed the local harness. No compiler error remains.
+- `tools/qemu/test-native-console.py` extracts and executes the actual native
+  color, glyph, clear, cursor, mode-selection and unbuffered-log functions:
+  **533 checks each for ANGELICA and generic**, with ASan+UBSan. Covers the
+  720x1600 framebuffer edges, all foreground/background colors and text
+  attributes, opacity/cursor restoration, other pixel depths, default mode,
+  unchanged video flags and exactly one ring entry per unbuffered character.
+  This is a host renderer test, **not hardware validation**. Evidence and
+  compiled objects: `/tmp/opencode/0206-native-console/`.
+- Next: commit only the console patch/test/docs (preserve existing unrelated
+  working changes, including untracked 0204), dispatch full kernel CI through
+  `gh` on grayfox842/nexredmi-xnul, then package with original graphics loader
+  and verify in QEMU with `angelicafb_text=1` and **without --fb-console**.
+  Get explicit permission before any further `fastboot flash boot`.
+
 ## Active handoff — 2026-12-05: user reports phone FB regression; recovery image ready
 
 - User reports the newly flashed phone framebuffer is broken. The phone
