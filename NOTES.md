@@ -1,5 +1,47 @@
 # xnuL — working notes (angelica)
 
+## Active handoff — 2026-12-05: physical 0206 panic confirmed; stability unresolved
+
+- User reports **«ля у нас паника..»**. Confirmed a fresh panic dump in the
+  physical Redmi 9C **0206 / commit 9d55450 / CI 47516720080** capture.
+  This supersedes earlier time-bounded observations of no panic. Native
+  on-screen kprintf remains user-verified; the kernel is **not proven stable**.
+- Unlimited log snapshot: **1,888,621 bytes / 25,744 splitlines**, last write
+  **2026-12-05 12:20:43.765918 UTC**. Last captured heartbeat **50**, MSDC
+  watchdog **75**; latest intact userspace timestamp **1969-12-31
+  16:13:11.396019** is not an exact guest panic time. Original bounded log
+  remains **5,661,597 bytes**. UDP receiver **PID 5287** still owns **5140**,
+  duration argument **0**; leave it running without a time limit.
+- Unlimited-log line **25687** reports `ANGELICA SR: chain64 overflow`
+  with `page=0xfffffff06e818000 start=8 offset=11740 last=4088 delta=11732`.
+  Line **25724** contains the eight-word page dump. Line **25730** reports
+  `ANGELICA PANIC: early base=0 ptr=0 size=0 len=0`. Neither a panic string
+  nor a panic caller/backtrace was captured. `early` names the first panic
+  hook, not a claim that this failure occurred during early system boot.
+- Checked the **actual 0206 CI buildtree archive**:
+  `xnu/osfmk/vm/vm_shared_region.c:3043-3097`. The chain diagnostic belongs
+  to `rebase_chain_64`, which adjusts shared-cache pointers. This overflow
+  path returns **KERN_FAILURE**, not a direct panic; temporal proximity does
+  not establish it as the panic cause. Do not suppress the check or call
+  this a confirmed recurrence of the exact 0203 compressed-PTE panic.
+- A nearby pmap diagnostic has a suspicious, SMP-interleaved
+  `tt_entry_free` value: raw fragment
+  `tt_entry_ANGELICA USB: uefree=0x1ac16c0220 rx 27 tx 9962 a0a481c`.
+  Preserve it as evidence, **not a reliably reconstructed pointer**. No
+  explicit compressed-PTE or over-unwire panic text appears in this capture.
+  The original corruption remains unresolved; its exact relationship to
+  this failure is unproven.
+- Preserved the last 180 lines before the panic marker and remaining tail:
+  `logs/panic-0206-native-console-20261205T122227262757Z.txt`. Original logs
+  are retained. No reboot, flash, partition write, kernel change or tracking
+  receiver restart was performed during this investigation.
+- Next diagnostic need: recover the actual panic reason/caller and preserve
+  the failing shared-cache page plus its file/page identity before modifying
+  it. Compare captured page contents against the source cache and audit the
+  suspect table-free-list value. Do not infer a DMA, pmap or disk root cause
+  solely from the final adjacent log messages. Any further phone flash
+  requires the user's explicit confirmation.
+
 ## Active handoff — 2026-12-05: unlimited physical-phone UDP capture active
 
 - User explicitly requested restarting log capture **without any time limit**
