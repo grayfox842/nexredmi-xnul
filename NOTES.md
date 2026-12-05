@@ -2,6 +2,38 @@
 
 ## Active handoff — 2026-12-05: screen identifies 0206 pmap free-list corruption
 
+- **Causal clarification / mixed-granule audit:** user raises a cascade from
+  pmap's **four 4-KiB hardware pages per 16-KiB VM page**. This is a valid
+  unexcluded hypothesis. The observed invalid runtime state is not proof
+  of an external scribbler, DMA fault, defective RAM or corrupted disk/cache
+  file. An intrinsic pmap grouping, reference-accounting, mapping or reuse
+  bug could create the invalid state; no specific such bug is proven yet.
+- Re-read exact 0206 `pmap.c`: `write_pte_fast` **649-668** already writes
+  four PTEs; `pmap_enter_pte` **5705-5726** requires the exclusive pmap lock
+  for this path. Separately, allocation **3589, 3620-3634** splits a 16-KiB
+  VM allocation into four independent 4-KiB hardware tables; deallocation
+  **3673-3748** accounts for the four sub-tables before releasing the block.
+  Both group coherency and sub-table ownership/lifetime need auditing.
+  The panic detects the hardware-table free list, not a missing four-PTE
+  implementation. Static inspection so far has not located the first fault.
+- **Concrete diagnostic gap:** at **3574-3579** an otherwise validated
+  free-list head's `next` is read, the table is cleared, and `next` becomes
+  the new head without an alignment check on that next link. A bad link
+  could thus be detected only on the following allocation. This is a
+  possible propagation path, not proof that it happened in this run.
+  The pre-existing untracked **0204** diagnostic patch audits that link
+  before clearing it; these checks are **absent from actual 0206**. Do not
+  mistake the pending diagnostic for a built fix or overwrite its owner work.
+- **Chain overflow is not evidence of an out-of-bounds store:** exact 0206
+  `vm_shared_region.c` **3043-3057, 3079-3095** and log arithmetic show this
+  invocation accessed offsets **8..15**, decoded step **11732**, and obtained
+  next offset **11740**. The loop guard blocks that next access; the special
+  32-bit boundary fixup does not apply and the function returns KERN_FAILURE.
+  Its eight-word dump is taken **after** the first in-place mask/slide write.
+  This excludes an unchecked store at offset 11740 in this invocation; it
+  does not prove the backing physical mapping or input bytes were correct.
+  Interleaved output is not a causal ordering between CPUs. No kernel edit,
+  CI build, phone reboot or flash was performed during this source audit.
 - **User transcription clarification:** the latest manually deduplicated
   message is the authoritative transcription of the **same 0206 panic**,
   not a second crash or a changed pointer. Primary screen evidence is now
